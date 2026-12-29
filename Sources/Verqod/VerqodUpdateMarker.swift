@@ -212,7 +212,8 @@ public struct VerqodUpdateMarker: Sendable {
         let dir = openDirectory()
         guard dir >= 0 else { throw Failure() }
         defer { close(dir) }
-        let lease = try lock(dir, name: Self.helperLock, how: LOCK_EX)
+        // Another process may briefly hold the lock to see whether we run.
+        let lease = try lock(dir, name: Self.helperLock, how: LOCK_EX, waitMilliseconds: 1_000)
         guard readStatus(dir) == .pending(transaction) else { throw Failure() }
         return lease
     }
@@ -230,7 +231,7 @@ public struct VerqodUpdateMarker: Sendable {
         guard fd>=0 else{return .unavailable}
         defer{close(fd)}
         guard regularFile(fd,size:0) else{return .unavailable}
-        let rc=flock(fd,LOCK_EX|LOCK_NB)
+        let rc=flock(fd,LOCK_SH|LOCK_NB)
         let lockError=errno
         var held=stat(),named=stat()
         guard fstat(fd,&held)==0,fstatat(dir,Self.helperLock,&named,AT_SYMLINK_NOFOLLOW)==0,
@@ -244,13 +245,27 @@ public struct VerqodUpdateMarker: Sendable {
         case normal,candidate,recovery,blocked
     }
     /// The durable marker governs admission BEFORE the app opens its data, including manual launches after an interrupted update.
-    public static func startupMode(status:Status,helperActive:Bool,candidateRequested:Bool)->StartupMode {
+    /// Only a helper that is really seen running closes the app. A folder that
+    /// can't be read leads to recovery, so it never locks people out.
+    public static func startupMode(status:Status,helper:HelperActivity,candidateRequested:Bool)->StartupMode {
         if candidateRequested {
-            if case .pending=status,helperActive{return .candidate}
+            if case .pending=status,helper == .active{return .candidate}
             return .blocked
         }
-        if helperActive{return .blocked}
-        return status == .clear ? .normal:.recovery
+        if helper == .active{return .blocked}
+        return status == .clear && helper == .inactive ? .normal:.recovery
+    }
+    /// A folder restored or copied with loose permissions is made private
+    /// again. Only this user's own real folder, and not one that others could
+    /// have written to.
+    func repairPermissions() {
+        let fd=directory.path.withCString{Darwin.open($0,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)}
+        guard fd>=0 else{return}
+        defer{close(fd)}
+        var info=stat()
+        guard fstat(fd,&info)==0,info.st_mode&S_IFMT==S_IFDIR,info.st_uid==geteuid(),
+              info.st_mode&0o077 != 0,info.st_mode&0o022==0 else{return}
+        _=fchmod(fd,0o700)
     }
 
     /// A recovery claim retains the same exclusive activity lease used by

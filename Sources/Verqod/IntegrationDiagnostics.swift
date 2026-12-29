@@ -30,8 +30,9 @@ package struct DiagnosticReport: Codable, Equatable, Sendable {
 /// The individual checks only explain; `engine` runs the engine's own verifier,
 /// so a rule missing here can't turn into a false pass.
 package enum IntegrationDiagnostics {
-    package static func inspect(app input: URL, now: Date = Date()) -> DiagnosticReport {
-        var run = Run(app: input.standardizedFileURL, now: now)
+    /// `ownLoader`: the app has its own helper program and reads its configuration itself.
+    package static func inspect(app input: URL, ownLoader: Bool = false, now: Date = Date()) -> DiagnosticReport {
+        var run = Run(app: input.standardizedFileURL, ownLoader: ownLoader, now: now)
         run.inspect()
         return DiagnosticReport(schema: 1, app: run.app.lastPathComponent, findings: run.findings)
     }
@@ -122,10 +123,10 @@ private struct SignedCode {
 }
 
 private struct Run {
-    let app: URL, now: Date
+    let app: URL, ownLoader: Bool, now: Date
     var findings: [DiagnosticFinding] = []
 
-    init(app: URL, now: Date) { self.app = app; self.now = now }
+    init(app: URL, ownLoader: Bool, now: Date) { self.app = app; self.ownLoader = ownLoader; self.now = now }
 
     mutating func add(_ id: String, _ status: DiagnosticFinding.Status, _ message: String, fix: String? = nil) {
         findings.append(DiagnosticFinding(id: id, status: status, message: message, fix: fix))
@@ -147,6 +148,7 @@ private struct Run {
         let signed = checkSignature(expectedID: bundleID)
         let config = checkConfiguration(signed?.plist ?? plist, bundleID: bundleID, executable: executable, build: build, signed: signed)
         checkHelper(config: config, hostPlist: signed?.plist ?? plist)
+        checkLoader(config: config, hostPlist: signed?.plist ?? plist)
         checkEngine(config)
         add("app.notarization", .notChecked, "Notarization is not checked here, because that can contact Apple.",
             fix: "Run: xcrun stapler validate \"\(app.lastPathComponent)\" and spctl --assess --type execute -v \"\(app.lastPathComponent)\"")
@@ -298,11 +300,6 @@ private struct Run {
                 fix: "Write them from the values the app is built and signed with.")
         }
 
-        if (try? DownloadSpec(endpoint: text("ManualDownloadURL"), maximumBytes: 1, expectedBytes: nil, redirectHosts: [])) == nil {
-            add("config.manual_url", .warning, "ManualDownloadURL is missing or not a plain https address.",
-                fix: "Add the page where people can download the app by hand. The ready-made helper and configuration loader need it.")
-        }
-
         if let root = Data(base64Encoded: text("RootPublicKey")),
            (try? RootKeyAuthority(product: bundleID, rootPublicKey: root, minimumEpoch: 1, minimumSequence: 1)) != nil {
             add("config.root_key", .pass, "The root public key is readable.")
@@ -409,6 +406,27 @@ private struct Run {
         let soon = end.timeIntervalSince(now) < 365 * 86400
         add("helper.profile", soon ? .warning : .pass, "The profile fits. Copies of this version stop updating by themselves after \(day).",
             fix: soon ? "Ship a version with a new profile well before that day." : nil)
+    }
+
+    /// The engine accepts apps that VerqodUpdater and the ready-made helper can't
+    /// load. Such a release would install and then never update again.
+    private mutating func checkLoader(config: [String: Any]?, hostPlist: [String: Any]) {
+        guard let config else { return }
+        if ownLoader {
+            add("loader", .notChecked, "Your own configuration loader and helper program were not checked.")
+            return
+        }
+        let system = OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)
+        let named = helpers(config["HelperIdentifier"] as? String).first?.lastPathComponent == VerqodConfiguration.stockHelperName
+        if !named {
+            add("loader", .fail, "The helper app is not named \(VerqodConfiguration.stockHelperName), so VerqodUpdater can't find it.",
+                fix: "Rename it, or pass --own-loader if you wrote your own helper program and update flow.")
+        } else if (try? VerqodConfiguration.sealed(in: hostPlist, runningOS: system)) == nil {
+            add("loader", .fail, "VerqodUpdater and the ready-made helper can't load this configuration.",
+                fix: "Check ManualDownloadURL first: it must be a plain https address. Pass --own-loader only if you wrote your own helper program and update flow.")
+        } else {
+            add("loader", .pass, "VerqodUpdater and the ready-made helper can load the configuration.")
+        }
     }
 
     /// The engine's own verdict, whatever the explanations above say.

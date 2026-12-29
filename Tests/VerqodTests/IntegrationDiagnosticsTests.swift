@@ -122,6 +122,23 @@ final class IntegrationDiagnosticsTests: XCTestCase {
         }
     }
 
+    func testAConfigurationTheLoaderRefusesIsAFailure() throws {
+        func app(_ manual: String?, helper: String = "VerqodHelper.app") throws -> URL {
+            let app = try makeApp(configuration: configuration(["ManualDownloadURL": manual]))
+            try? FileManager.default.removeItem(at: app.appendingPathComponent("Contents/Helpers"))
+            let nested = app.appendingPathComponent("Contents/Helpers/\(helper)/Contents")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "test.example.helper"], format: .xml, options: 0).write(to: nested.appendingPathComponent("Info.plist"))
+            return app
+        }
+        XCTAssertEqual(status("loader", try app("https://example.com/")), .pass)
+        XCTAssertEqual(status("loader", try app(nil)), .fail)
+        XCTAssertEqual(status("loader", try app("http://example.com/")), .fail)
+        XCTAssertEqual(status("loader", try app("https://example.com/", helper: "Other.app")), .fail)
+        let own = IntegrationDiagnostics.inspect(app: try app(nil), ownLoader: true)
+        XCTAssertEqual(own.findings.first { $0.id == "loader" }?.status, .notChecked)
+    }
+
     func testInspectionChangesNothing() throws {
         let app = try makeApp(configuration: configuration())
         func snapshot() throws -> [String: Date?] {
@@ -139,7 +156,8 @@ final class IntegrationDiagnosticsTests: XCTestCase {
     /// Opt-in: the path of a signed app that is known to update with Verqod.
     func testActualSignedAppPassesTheEngine() throws {
         guard let path = ProcessInfo.processInfo.environment["VERQOD_TEST_DOCTOR_APP"] else { throw XCTSkip("No signed app configured") }
-        let report = IntegrationDiagnostics.inspect(app: URL(fileURLWithPath: path))
+        // The known app is Keynod's test build, which has its own loader.
+        let report = IntegrationDiagnostics.inspect(app: URL(fileURLWithPath: path), ownLoader: true)
         XCTAssertFalse(report.hasFailure, "\(report.findings.filter { $0.status == .fail })")
         XCTAssertEqual(report.findings.first { $0.id == "engine" }?.status, .pass)
         let copy = folder.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)

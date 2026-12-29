@@ -23,8 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Verqod: decide how to start before opening any data.
         do { updater = try VerqodUpdater.sealed() } catch {
-            // Sealed for updates but not intact. Run without them; the menu offers the download page.
-            updater = nil
+            // Damaged, or only half replaced. Opening data now could harm it.
+            return show(DamagedView())
         }
         switch updater?.launch() ?? .normal {
         case .normal: showMain()
@@ -139,6 +139,15 @@ struct UpdateView: View {
         case .cancelled: return "Cancelled. Nothing was installed."
         case .outcomeUnknown: return "The update did not finish. Quit and open the app again."
         case .busy, .notReady, .failed: return "That didn't work. Nothing was installed."
+        }
+    }
+}
+
+struct DamagedView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("This copy of the app is damaged. Your note was not touched. Please download the app again.").fixedSize(horizontal: false, vertical: true)
+            Link("Download Page", destination: URL(string: "https://github.com/OnurrUgur/verqod")!) // your own page here
         }
     }
 }

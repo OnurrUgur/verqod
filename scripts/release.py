@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 REPO = "OnurrUgur/verqod"
-CHECKS = {"package", "secrets"}
+CHECKS = {"package", "intel", "secrets"}
 
 
 def run(*args):
@@ -51,6 +51,8 @@ def main():
     section = re.search(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}\n(.*?)(?=^## \[|^\[Unreleased\]:)",
                         at_commit("CHANGELOG.md"), re.M | re.S)
     refuse_unless(section and section[1].strip(), f"CHANGELOG.md on main has no text for {version}")
+    upgrade = re.search(rf"^### {re.escape(version)}\n(.*?)(?=^### |\Z)", at_commit("docs/UPGRADING.md"), re.M | re.S)
+    refuse_unless(upgrade and upgrade[1].strip(), f"docs/UPGRADING.md on main doesn't say how to move to {version}")
     for path in ("README.md", "docs/INTEGRATION.md"):
         refuse_unless(f'exact: "{version}"' in at_commit(path), f"{path} on main doesn't install {version}")
 
@@ -59,12 +61,12 @@ def main():
     for check in sorted(CHECKS):
         refuse_unless(results.get(check) == "success", f"check '{check}' on {commit[:10]} is {results.get(check) or 'not finished'}")
 
-    print(f"{version} -> {commit}\ntree {tree}\nchecks passed: {', '.join(sorted(CHECKS))}\n\n{section[1].strip()}")
+    print(f"{version} -> {commit}\ntree {tree}\nchecks passed: {', '.join(sorted(CHECKS))}\n\n{section[1].strip()}\n\nUpgrading:\n{upgrade[1].strip()}")
     if "--publish" not in sys.argv:
         print("\nChecked only. Add --publish to release it.")
         return
     notes = ("Developer preview. **Not for production updates yet.**\n\n" + section[1].strip() +
-             f'\n\n```swift\n.package(url: "https://github.com/{REPO}.git", exact: "{version}")\n```')
+             "\n\n## Upgrading\n\n" + upgrade[1].strip() + f'\n\n```swift\n.package(url: "https://github.com/{REPO}.git", exact: "{version}")\n```')
     print(run("gh", "release", "create", version, "-R", REPO, "--target", commit, "--prerelease",
               "--title", f"Verqod {version} (developer preview)", "--notes", notes))
     tagged = run("git", "ls-remote", "origin", f"refs/tags/{version}").split()

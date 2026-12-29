@@ -10,6 +10,7 @@ Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and no
 - [Integration guide](https://github.com/OnurrUgur/verqod/blob/main/docs/INTEGRATION.md): host app, signed helper, metadata feed, recovery
 - [AI coding agents](https://github.com/OnurrUgur/verqod/blob/main/docs/AI-INTEGRATION.md): integration prompt
 - [Security policy](https://github.com/OnurrUgur/verqod/blob/main/SECURITY.md): threat model and known limitations
+- [Upgrading](https://github.com/OnurrUgur/verqod/blob/main/docs/UPGRADING.md): how to move an app to a new Verqod version
 - [Changelog](https://github.com/OnurrUgur/verqod/blob/main/CHANGELOG.md)
 
 ## Tools

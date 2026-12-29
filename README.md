@@ -60,7 +60,7 @@ In Xcode, choose **File → Add Package Dependencies**, enter `https://github.co
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.2")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.2.0")
 ],
 targets: [
     .executableTarget(
@@ -149,7 +149,7 @@ swift run verqod authorize --product com.example.MyApp --root-key /Volumes/Offli
 swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key ~/keys/release --feed feed
 ```
 
-Upload `authorization.json` and `manifest.json` together, and keep the `history` folder. Run `sign` again for the same archive before the 30 days end. Key files are not encrypted, so store them where only you can read them.
+`authorize` prepares the authorization; `sign` writes both feed files. Upload `authorization.json` and `manifest.json` together. Keep the `history` folder safe: it decides the next numbers and stops a release that installed apps would refuse. Run `sign` again for the same archive before the 30 days end. Key files are not encrypted, so store them where only you can read them.
 
 ### Use it with an AI coding agent
 
@@ -173,7 +173,7 @@ Verqod is a Swift library, not an MCP server. Claude Code, Codex, Cursor and sim
 |---|---|---|
 | Maturity | Developer preview | Production, widely used |
 | Language and scope | Swift package for one constrained update path | Full framework with UI, for Cocoa, SwiftUI, Qt and others |
-| Update interface | You build it; Verqod provides the engine | Included, customizable |
+| Update interface | You build it; the sample app has a simple one to copy | Included, customizable |
 | Apps that need administrator rights | Not supported by design; manual download instead | See the Sparkle documentation |
 
 Consider Verqod if you want to study, test or help shape a small rootless updater. Choose Sparkle if you need to ship updates now. Verqod makes no claim to be more secure than Sparkle.
@@ -186,11 +186,11 @@ Consider Verqod if you want to study, test or help shape a small rootless update
 | Signed and notarized test apps | On 29 December 2026, a failed update restored the previous version and a good update was committed, on one Apple silicon Mac |
 | Keynod integration | On 29 December 2026, an isolated, signed and notarized test build of Keynod updated itself and kept its synthetic vault entry unchanged |
 | Real HTTPS update feed | On 29 December 2026, a signed and notarized Keynod test build found, downloaded and installed an update from GitHub Releases, with its metadata on a separate HTTPS host |
-| Ready-made helper and `VerqodUpdater` | Unit tests only; **not tried in a signed app yet** |
+| Sample app, made with the `verqod` tool | On 29 December 2026, the signed and notarized sample app updated itself from GitHub Releases with the ready-made helper and `VerqodUpdater`, and kept its data. After a simulated unfinished update it opened in recovery. First-time setup on a new Mac was not part of this test |
 | Intel Macs, automatic installation | **Not tested yet** |
 | Production app | **None yet** |
 
-The signed tests ran by hand on one Mac. The internet test used the 0.1.2 library sources. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. Fixes from a last review came after it and are covered by unit tests only. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 
@@ -201,7 +201,7 @@ The signed tests ran by hand on one Mac. The internet test used the 0.1.2 librar
 - Update protection does not move to a new Mac with Migration Assistant; automatic updates stay off there for now.
 - An update interrupted at the wrong moment can need explicit recovery with a signed copy of the app. Verqod never resets its protected state on its own.
 - The helper's provisioning profile is checked against the current date at run time, so an expired profile or signing certificate blocks updates until the user installs a new version manually.
-- Hosting the feed, managing keys and showing the update window are your app's job.
+- Hosting the feed, keeping the keys safe and showing the update window are your job. The sample app has a simple window to copy.
 
 More detail is in the [security policy](SECURITY.md) and the [integration guide](docs/INTEGRATION.md).
 
@@ -241,7 +241,7 @@ No. Follow the [changelog](CHANGELOG.md) and [releases](https://github.com/Onurr
 - [Working with AI coding agents](docs/AI-INTEGRATION.md)
 - [Security policy and threat model](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+- [Changelog](CHANGELOG.md) and [how to move to a new version](docs/UPGRADING.md)
 
 ## Contributing
 

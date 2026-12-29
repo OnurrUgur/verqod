@@ -42,7 +42,7 @@ By contributing you agree that your contribution is licensed under the project's
 
 ## Releases (maintainers)
 
-Published releases can't be changed or withdrawn. Merge the pull request that adds the version to `CHANGELOG.md`, `README.md` and `docs/INTEGRATION.md`, wait for CI on `main`, then run:
+Published releases can't be changed or withdrawn. Merge the pull request that adds the version to `CHANGELOG.md`, `docs/UPGRADING.md`, `README.md` and `docs/INTEGRATION.md`, wait for CI on `main`, then run:
 
 ```sh
 python3 scripts/release.py 1.2.3            # checks only

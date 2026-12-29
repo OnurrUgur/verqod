@@ -92,6 +92,11 @@ public enum VerqodInstallPreflight:Sendable {
 public struct VerqodPreparedUpdate:Sendable {
     fileprivate let offer:VerqodUpdateOffer
     fileprivate let materialDirectory:URL
+    /// Deletes the unused download after checking that it is still our own folder.
+    func discard() {
+        guard let material=try? HelperMaterial.read(directory:materialDirectory,maximumAssetBytes:Int(clamping:offer.release.manifest.assetSize)) else{return}
+        try? material.removeAfterTerminalOutcome()
+    }
 }
 public final class VerqodHostHandoff: @unchecked Sendable {
     private let child:OneShotHelperSession
