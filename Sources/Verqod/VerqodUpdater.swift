@@ -149,6 +149,8 @@ public final class VerqodUpdater: ObservableObject {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
+        // A helper that gave up may still be ending. Its lock says when it is gone.
+        for _ in 0..<300 where marker.helperIsActive() { try? await Task.sleep(nanoseconds: 100_000_000) }
         // The helper stopped, but this version has just shown that it works.
         if case .finished(let repair) = engine.resolveInterruption(marker, alreadyHealthy: true), reopen(ticket, repair) { return true }
         launched = .recovery
@@ -244,7 +246,8 @@ public final class VerqodUpdater: ObservableObject {
             guard !Task.isCancelled else { throw Problem.cancelled }
             // As late as possible: a crash before this line leaves no trace of the attempt.
             try prepareMarker()
-            guard try marker.begin(transaction: transaction, application: engine.application) else { throw Problem.failed } // another copy's update
+            let engine = engine, code = await Task.detached { engine.runningCodeDigest() ?? "" }.value
+            guard try marker.begin(transaction: transaction, application: engine.application, codeDigest: code) else { throw Problem.failed } // another copy's update
         } catch {
             _ = gate.cancel(ticket)
             update.discard()
@@ -368,8 +371,9 @@ protocol UpdaterEngine: Sendable {
     func reportLaunch() async throws
     func refuseLaunch() async
     @MainActor func quit()
-    /// The copy that is running and would be replaced.
+    /// The copy that is running and would be replaced, and its verified code.
     var application: URL? { get }
+    func runningCodeDigest() -> String?
     func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome
     /// Deletes the copies that earlier updates of this app left behind.
     func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>?
@@ -407,6 +411,7 @@ private struct LiveEngine: UpdaterEngine {
     }
     @MainActor func quit() { NSApplication.shared.terminate(nil) }
     var application: URL? { Bundle.main.bundleURL.standardizedFileURL }
+    func runningCodeDigest() -> String? { InterruptedUpdate.verifiedCodeID(policy: client.configuration.hostPolicy).map(InterruptedUpdate.digest) }
     func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome {
         let policy = client.configuration.hostPolicy
         return InterruptedUpdate(marker: marker, application: Bundle.main.bundleURL.standardizedFileURL) { InterruptedUpdate.verifiedCodeID(policy: policy) }

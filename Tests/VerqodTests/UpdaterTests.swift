@@ -39,6 +39,7 @@ final class UpdaterTests: XCTestCase {
         func refuseLaunch() async { note("refuse") }
         @MainActor func quit() { note("quit") }
         var application: URL?, runningCodeID: String?
+        func runningCodeDigest() -> String? { runningCodeID.map(InterruptedUpdate.digest) }
         func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome {
             guard let application else { return .unresolved }
             return InterruptedUpdate(marker: marker, application: application) { self.runningCodeID }.resolve(alreadyHealthy: alreadyHealthy)
