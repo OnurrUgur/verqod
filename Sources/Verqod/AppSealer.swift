@@ -134,12 +134,17 @@ package enum AppSealer {
             else { throw SealingError.refused("The app has no readable Info.plist.") }
         let helpers = app.appendingPathComponent("Contents/Helpers"), nested = helpers.appendingPathComponent(VerqodConfiguration.stockHelperName)
         info["VerqodConfiguration"] = nil
-        info["NativeUpdaterHelperCodeID"] = nil
+        info[HelperPin.field] = nil
         let configuration = try plan.configuration(for: info, entitlements: entitlements)
         guard let program = info["CFBundleExecutable"] as? String,
-              IntegrationDiagnostics.architecture(of: app.appendingPathComponent("Contents/MacOS/" + program)) == IntegrationDiagnostics.architecture(of: helper),
-              case .thin = IntegrationDiagnostics.architecture(of: helper)
-            else { throw SealingError.refused("The app and the helper program must be built for the same single processor type.") }
+              let wanted = try? ProgramFile.processors(of: app.appendingPathComponent("Contents/MacOS/" + program)),
+              let offered = try? ProgramFile.processors(of: helper.resolvingSymlinksInPath())
+            else { throw SealingError.refused("The app's main program or the helper program is not a 64-bit Mac program.") }
+        guard wanted == offered else {
+            func names(_ set: Set<Processor>) -> [String] { set.map(\.rawValue).sorted() }
+            throw SealingError.refused("The app is built for \(names(wanted).joined(separator: " and ")), but the helper program for \(names(offered).joined(separator: " and ")). "
+                                       + "Build verqod with: swift build -c release" + names(wanted).map { " --arch " + $0 }.joined())
+        }
         // Sealing again replaces only our own helper.
         if FileManager.default.fileExists(atPath: nested.path) { try FileManager.default.removeItem(at: nested) }
         let programs = nested.appendingPathComponent("Contents/MacOS")
@@ -158,14 +163,12 @@ package enum AppSealer {
     }
 
     private static func pin(helper: URL, in app: URL) throws {
-        var code: SecStaticCode?, signed: CFDictionary?
         let infoFile = app.appendingPathComponent("Contents/Info.plist")
-        guard SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code,
-              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &signed) == errSecSuccess,
-              let hash = (signed as? [String: Any])?[kSecCodeInfoUnique as String] as? Data, hash.count == 20,
+        let program = helper.appendingPathComponent("Contents/MacOS").appendingPathComponent(VerqodConfiguration.stockHelperExecutable)
+        guard let processors = try? ProgramFile.processors(of: program), let codeIDs = try? SignedSlices.codeIDs(of: helper, processors: processors),
               var info = try PropertyListSerialization.propertyList(from: Data(contentsOf: infoFile), format: nil) as? [String: Any]
             else { throw SealingError.refused("The signed helper has no readable signature.") }
-        info["NativeUpdaterHelperCodeID"] = hash.map { String(format: "%02x", $0) }.joined()
+        info[HelperPin.field] = HelperPin.value(for: codeIDs)
         try save(info, to: infoFile)
     }
 

@@ -32,7 +32,7 @@ Verqod is for developers of native macOS apps in Swift (SwiftUI or AppKit) who d
 | macOS | 14 Sonoma or later |
 | Swift | 5.9 or later |
 | Distribution | Developer ID signed and notarized app, outside the Mac App Store |
-| Architecture | Automatic installation supports single-architecture ("thin") apps only; universal apps need the manual path |
+| Processor | Apple silicon, Intel, or universal apps |
 | Dependencies | None beyond Apple system frameworks |
 
 ## Quick start
@@ -95,7 +95,7 @@ Adding the package is only the first step. A working updater also needs a separa
 
 ### Set up your app
 
-The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. Then write down your choices:
+The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. For a universal app, add `--arch arm64 --arch x86_64`, which needs Xcode, and start the tool from the folder that `swift build -c release --arch arm64 --arch x86_64 --show-bin-path` prints. Then write down your choices:
 
 ```sh
 swift run -c release verqod init --team ABCDE12345 --app-id com.example.MyApp \
@@ -194,9 +194,10 @@ The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 
 
 ## Known limitations
 
-- Automatic installation works for single-architecture apps the current user can write to.
+- Automatic installation works for apps the current user can write to. A universal app that the user runs with Rosetta on an Apple silicon Mac is not updated automatically.
+- Universal apps have unit tests, but no signed universal app has updated itself with Verqod yet.
 - A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be re-signed regularly.
-- Archives can hold only regular files and folders: up to 1,024 entries and 64 MiB. Symbolic links are refused, so apps with embedded frameworks in the standard layout do not work yet, and `Contents/MacOS` must hold exactly one file.
+- Archives can hold only regular files and folders: up to 1,024 entries and 64 MiB. Symbolic links are refused, so apps with embedded frameworks in the standard layout do not work yet. `Contents/MacOS` may hold more programs, signed by the same team, but no scripts.
 - Each update keeps the previous app in a hidden folder next to the new one, and Verqod does not delete it.
 - Update protection does not move to a new Mac with Migration Assistant; automatic updates stay off there for now.
 - An update interrupted at the wrong moment can need explicit recovery with a signed copy of the app. Verqod never resets its protected state on its own.

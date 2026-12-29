@@ -30,8 +30,8 @@ final class IntegrationDiagnosticsTests: XCTestCase {
                                     "CFBundleShortVersionString": version, "CFBundleVersion": build]
         plist["VerqodConfiguration"] = configuration
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
-        let native: [UInt8] = IntegrationDiagnostics.runningArchitecture == "arm64" ? [0x0c, 0, 0, 1] : [0x07, 0, 0, 1]
-        try Data(program ?? [0xcf, 0xfa, 0xed, 0xfe] + native + [UInt8](repeating: 0, count: 24)).write(to: programs.appendingPathComponent("Demo"))
+        let native: [UInt8] = Processor.running == .arm64 ? [0x0c, 0, 0, 1] : [0x07, 0, 0, 1]
+        try Data(program ?? [0xcf, 0xfa, 0xed, 0xfe] + native + [0, 0, 0, 0, 2] + [UInt8](repeating: 0, count: 19)).write(to: programs.appendingPathComponent("Demo"))
         return app
     }
     private func status(_ id: String, _ app: URL) -> DiagnosticFinding.Status? {
@@ -63,8 +63,9 @@ final class IntegrationDiagnosticsTests: XCTestCase {
     func testContentsTheArchiveReaderRefusesAreReported() throws {
         let app = try makeApp(configuration: nil), resources = app.appendingPathComponent("Contents/Resources")
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: false)
+        for name in ["icon@2x.png", "a+b.txt", "Türkçe.txt"] { try Data().write(to: resources.appendingPathComponent(name)) }
         XCTAssertEqual(status("app.contents", app), .pass)
-        for name in ["icon@2x.png", "a+b.txt", "Türkçe.txt"] {
+        for name in ["a%b.txt", "a:b.txt", "hidden\u{200B}.txt"] {
             let file = resources.appendingPathComponent(name)
             try Data().write(to: file)
             XCTAssertEqual(status("app.contents", app), .fail, name)
@@ -76,6 +77,11 @@ final class IntegrationDiagnosticsTests: XCTestCase {
         try FileManager.default.removeItem(at: link)
         try Data().write(to: app.appendingPathComponent("Contents/MacOS/tool"))
         XCTAssertEqual(status("app.executable", app), .fail)
+        let programs = app.appendingPathComponent("Contents/MacOS")
+        try Data(contentsOf: programs.appendingPathComponent("Demo")).write(to: programs.appendingPathComponent("tool"))
+        XCTAssertEqual(status("app.executable", app), .pass, "a second real program")
+        try FileManager.default.removeItem(at: programs.appendingPathComponent("Demo"))
+        XCTAssertEqual(status("app.executable", app), .fail, "no main program")
     }
 
     func testUnusualPermissionsAreAWarning() throws {
@@ -92,11 +98,11 @@ final class IntegrationDiagnosticsTests: XCTestCase {
         XCTAssertEqual(status("app.size", app), .fail)
     }
 
-    func testUniversalAndForeignProgramsAreNotCalledSupported() throws {
+    func testDamagedAndForeignProgramsAreNotCalledSupported() throws {
         XCTAssertEqual(status("app.architecture", try makeApp(configuration: nil, program: [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2])), .fail)
         XCTAssertEqual(status("app.architecture", try makeApp(configuration: nil, program: Array("#!/bin/sh".utf8))), .fail)
-        let other: [UInt8] = IntegrationDiagnostics.runningArchitecture == "arm64" ? [0x07, 0, 0, 1] : [0x0c, 0, 0, 1]
-        XCTAssertEqual(status("app.architecture", try makeApp(configuration: nil, program: [0xcf, 0xfa, 0xed, 0xfe] + other)), .warning)
+        let other: [UInt8] = Processor.running == .arm64 ? [0x07, 0, 0, 1] : [0x0c, 0, 0, 1]
+        XCTAssertEqual(status("app.architecture", try makeApp(configuration: nil, program: [0xcf, 0xfa, 0xed, 0xfe] + other + [0, 0, 0, 0, 2] + [UInt8](repeating: 0, count: 19))), .warning)
     }
 
     func testMissingAndWronglyTypedKeysAreNamed() throws {

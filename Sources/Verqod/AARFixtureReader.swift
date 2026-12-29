@@ -26,15 +26,32 @@ struct ValidatedArchive: Sendable {
 
 enum AARFixtureReader {
     private static let pat = ArchiveHeader.FieldKey("PAT"), typ = ArchiveHeader.FieldKey("TYP"), mod = ArchiveHeader.FieldKey("MOD"), dat = ArchiveHeader.FieldKey("DAT")
+    static let maximumDepth = 32
+    /// One file or folder name. Letters of any language are fine. Refused are
+    /// separators, invisible characters, and spellings that a disk could store
+    /// differently from how they are written here.
     static func validComponent(_ value: Substring) -> Bool {
-        !value.isEmpty && value != "." && value != ".." && value.utf8.count <= 128 && value.utf8.last != 46 && value.utf8.last != 32 && value.utf8.allSatisfy {
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [32,45,46,95].contains($0)
+        guard !value.isEmpty, value != ".", value != "..", value.utf8.count <= 255, value.utf8.last != 46, value.utf8.last != 32,
+              value.utf8.allSatisfy({ ![0x2F, 0x3A, 0x5C, 0x25].contains($0) }) else { return false } // slash, colon, backslash, percent
+        for scalar in value.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator: return false
+            default: continue
+            }
         }
+        let text = String(value)
+        return text.unicodeScalars.elementsEqual(text.precomposedStringWithCanonicalMapping.unicodeScalars) ||
+            text.unicodeScalars.elementsEqual(text.decomposedStringWithCanonicalMapping.unicodeScalars)
+    }
+    /// Names that a Mac disk treats as the same get the same key. Creating
+    /// files exclusively is the final word if a disk is stricter than this.
+    static func collisionKey(_ path: String) -> String {
+        path.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
     }
     private static func components(_ path: String, root: String) throws -> [String] {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard path.utf8.count <= 512, (1...16).contains(parts.count), parts.allSatisfy(validComponent),
-              let first = parts.first, first.utf8.elementsEqual(root.utf8) else { throw FixtureArchiveError.unsafePath }
+        guard path.utf8.count <= 512, (1...maximumDepth).contains(parts.count), parts.allSatisfy(validComponent),
+              let first = parts.first, first == root else { throw FixtureArchiveError.unsafePath }
         return parts.map(String.init)
     }
     static func read(checked: CheckedArchive, root: String, limits: ArchiveLimits = .fixture, now: Int64) throws -> ValidatedArchive {
@@ -73,7 +90,7 @@ enum AARFixtureReader {
                   case .uint(_, let type)? = header.field(forKey: typ),
                   case .uint(_, let mode)? = header.field(forKey: mod) else { throw FixtureArchiveError.invalidFormat }
             let parts = try components(path, root: root)
-            guard seen.insert(path.lowercased()).inserted else { throw FixtureArchiveError.unsafePath }
+            guard seen.insert(collisionKey(path)).inserted else { throw FixtureArchiveError.unsafePath }
             if parts.count == 1 {
                 guard entries.isEmpty, type == UInt64(ArchiveHeader.EntryType.directory.rawValue) else { throw FixtureArchiveError.unsafePath }
             } else {

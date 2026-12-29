@@ -38,15 +38,13 @@ struct NestedHelperIdentity {
             else{throw UpdateError.invalidConfiguration}
         let host=try ApplicationBundleVerifier.verify(at:app,policy:policy)
         let official=try OfficialIdentity(teamID:policy.teamID,bundleID:policy.bundleID)
-        let exact="(\(official.requirement)) and cdhash H\"\(host.codeID)\""
+        let exact=SignedSlices.requirement(official.requirement,codeIDs:host.sliceCodeIDs)
         var codeHost:SecStaticCode?,requirement:SecRequirement?,info:CFDictionary?
         guard SecRequirementCreateWithString(exact as CFString,[],&requirement)==errSecSuccess,let requirement,
               SecStaticCodeCreateWithPath(app as CFURL,[],&codeHost)==errSecSuccess,let codeHost,
               SecStaticCodeCheckValidity(codeHost,SecCSFlags(rawValue:kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSRestrictSymlinks | kSecCSRestrictSidebandData),requirement)==errSecSuccess,
               SecCodeCopySigningInformation(codeHost,SecCSFlags(rawValue:kSecCSSigningInformation),&info)==errSecSuccess,
-              let values=info as? [String:Any],let plist=values[kSecCodeInfoPList as String] as? [String:Any],
-              let pin=plist["NativeUpdaterHelperCodeID"] as? String,pin.utf8.count==40,
-              pin.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)})
+              let values=info as? [String:Any],let plist=values[kSecCodeInfoPList as String] as? [String:Any]
             else{throw UpdateError.invalidSignature}
         let helperApp=app.appendingPathComponent("Contents/Helpers").appendingPathComponent(helperName)
         // Developer ID DPK helper requires its own signed .app and embedded
@@ -56,37 +54,42 @@ struct NestedHelperIdentity {
         guard executable.path==executable.resolvingSymlinksInPath().standardizedFileURL.path,
               lstat(executable.path,&node)==0,node.st_mode&S_IFMT==S_IFREG,node.st_uid==geteuid(),node.st_nlink==1
             else{throw UpdateError.invalidSignature}
-        try ApplicationBundleVerifier.nativeThinMachO(executable)
+        // A helper for fewer processors than the app would strand some users.
+        let processors=try ProgramFile.runnableProcessors(of:executable)
+        guard processors==Set(host.sliceCodeIDs.keys) else{throw UpdateError.unsupportedBuild}
+        let slices=try SignedSlices.information(of:helperApp,processors:processors)
+        let codeIDs=slices.compactMapValues(SignedSlices.codeID)
+        guard codeIDs.count==processors.count,HelperPin.matches(plist[HelperPin.field],codeIDs:codeIDs),
+              let running=Processor.running,let codeID=codeIDs[running] else{throw UpdateError.invalidSignature}
         let profile=helperApp.appendingPathComponent("Contents/embedded.provisionprofile")
         var profileNode=stat()
         guard profile.path==profile.resolvingSymlinksInPath().standardizedFileURL.path,
               lstat(profile.path,&profileNode)==0,profileNode.st_mode&S_IFMT==S_IFREG,profileNode.st_uid==geteuid(),
               profileNode.st_nlink==1,(1...1_048_576).contains(profileNode.st_size) else{throw UpdateError.invalidSignature}
         let helper=try OfficialIdentity(teamID:policy.teamID,bundleID:helperIdentifier)
-        let helperExact="(\(helper.requirement)) and cdhash H\"\(pin)\""
+        let helperExact=SignedSlices.requirement(helper.requirement,codeIDs:codeIDs)
         var code:SecStaticCode?,req:SecRequirement?
         guard SecRequirementCreateWithString(helperExact as CFString,[],&req)==errSecSuccess,let req,
               SecStaticCodeCreateWithPath(helperApp as CFURL,[],&code)==errSecSuccess,let code,
               SecStaticCodeCheckValidity(code,SecCSFlags(rawValue:kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSRestrictSymlinks | kSecCSRestrictSidebandData),req)==errSecSuccess
             else{throw UpdateError.invalidSignature}
-        var helperInfo:CFDictionary?
-        guard SecCodeCopySigningInformation(code,SecCSFlags(rawValue:kSecCSSigningInformation),&helperInfo)==errSecSuccess,
-              let helperValues=helperInfo as? [String:Any],
-              let signingFlags=(helperValues[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value,
-              signingFlags & SecCodeSignatureFlags.runtime.rawValue != 0,
-              helperValues[kSecCodeInfoTimestamp as String] is Date,
-              let entitlementValues=helperValues[kSecCodeInfoEntitlementsDict as String] as? [String:Any],
-              Self.validHelperEntitlements(entitlementValues,teamID:policy.teamID,helperIdentifier:helperIdentifier),
-              let helperPlist=helperValues[kSecCodeInfoPList as String] as? [String:Any],
-              helperPlist["CFBundleIdentifier"] as? String==helperIdentifier,
-              helperPlist["CFBundleExecutable"] as? String==helperExecutable,
-              helperPlist["CFBundlePackageType"] as? String=="APPL",
-              Self.matchesSealedConfiguration(host:plist,helper:helperPlist,policy:policy,helperIdentifier:helperIdentifier,expected:expectedConfiguration,satisfiableFloors:satisfiableFloors,required:requireSealedConfiguration),
-              let certificates=helperValues[kSecCodeInfoCertificates as String] as? [SecCertificate],let leaf=certificates.first,
-              let main=helperValues[kSecCodeInfoMainExecutable as String] as? URL,main.standardizedFileURL.path==executable.path
-            else{throw UpdateError.invalidSignature}
-        try verifyProfile(profile,teamID:policy.teamID,helperIdentifier:helperIdentifier,certificate:SecCertificateCopyData(leaf) as Data)
-        return Self(executable:executable,requirement:helper.requirement,codeID:pin)
+        for helperValues in slices.values {
+            guard let signingFlags=(helperValues[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value,
+                  signingFlags & SecCodeSignatureFlags.runtime.rawValue != 0,
+                  helperValues[kSecCodeInfoTimestamp as String] is Date,
+                  let entitlementValues=helperValues[kSecCodeInfoEntitlementsDict as String] as? [String:Any],
+                  Self.validHelperEntitlements(entitlementValues,teamID:policy.teamID,helperIdentifier:helperIdentifier),
+                  let helperPlist=helperValues[kSecCodeInfoPList as String] as? [String:Any],
+                  helperPlist["CFBundleIdentifier"] as? String==helperIdentifier,
+                  helperPlist["CFBundleExecutable"] as? String==helperExecutable,
+                  helperPlist["CFBundlePackageType"] as? String=="APPL",
+                  Self.matchesSealedConfiguration(host:plist,helper:helperPlist,policy:policy,helperIdentifier:helperIdentifier,expected:expectedConfiguration,satisfiableFloors:satisfiableFloors,required:requireSealedConfiguration),
+                  let certificates=helperValues[kSecCodeInfoCertificates as String] as? [SecCertificate],let leaf=certificates.first,
+                  let main=helperValues[kSecCodeInfoMainExecutable as String] as? URL,main.standardizedFileURL.path==executable.path
+                else{throw UpdateError.invalidSignature}
+            try verifyProfile(profile,teamID:policy.teamID,helperIdentifier:helperIdentifier,certificate:SecCertificateCopyData(leaf) as Data)
+        }
+        return Self(executable:executable,requirement:helper.requirement,codeID:codeID)
     }
     /// If integration uses a sealed plist policy, host and helper must
     /// agree. The currently running trusted configuration additionally pins

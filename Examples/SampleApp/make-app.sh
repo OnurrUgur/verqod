@@ -1,14 +1,17 @@
 #!/bin/sh
-# Builds an unsigned "Verqod Sample.app" for this Mac's processor.
-# Usage: make-app.sh <bundle id> <version> <build> <output folder>
+# Builds an unsigned "Verqod Sample.app" for this Mac's processor, or for both.
+# Usage: make-app.sh <bundle id> <version> <build> <output folder> [universal]
 set -eu
-[ $# = 4 ] || { sed -n '2,3p' "$0"; exit 2; }
+[ $# = 4 ] || [ "$#-${5:-}" = 5-universal ] || { sed -n '2,3p' "$0"; exit 2; }
+arch=""
+[ $# = 4 ] || arch="--arch arm64 --arch x86_64"
 here="$(cd "$(dirname "$0")" && pwd)"
 app="$4/VerqodSample.app"
 [ ! -e "$app" ] || { echo "$app already exists"; exit 1; }
-swift build -c release --package-path "$here"
+# shellcheck disable=SC2086 # $arch is several words on purpose
+swift build -c release $arch --package-path "$here"
 mkdir -p "$app/Contents/MacOS"
-cp "$(swift build -c release --package-path "$here" --show-bin-path)/SampleApp" "$app/Contents/MacOS/VerqodSample"
+cp "$(swift build -c release $arch --package-path "$here" --show-bin-path)/SampleApp" "$app/Contents/MacOS/VerqodSample"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

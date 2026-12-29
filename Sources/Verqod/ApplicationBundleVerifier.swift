@@ -72,9 +72,11 @@ public struct ApplicationBundlePolicy: Sendable {
 public struct VerifiedApplicationBundle: Sendable, Equatable {
     public let version: String, teamID: String, bundleID: String, codeID: String
     public let build: UInt64, device: UInt64, inode: UInt64
-    fileprivate init(policy:ApplicationBundlePolicy, codeID:String, device:UInt64, inode:UInt64) {
+    /// `codeID` is the half this Mac runs; these are all halves.
+    let sliceCodeIDs: [Processor:String]
+    fileprivate init(policy:ApplicationBundlePolicy, codeID:String, sliceCodeIDs:[Processor:String], device:UInt64, inode:UInt64) {
         version=policy.version; teamID=policy.teamID; bundleID=policy.bundleID; build=policy.build
-        self.codeID=codeID; self.device=device; self.inode=inode
+        self.codeID=codeID; self.sliceCodeIDs=sliceCodeIDs; self.device=device; self.inode=inode
     }
 }
 
@@ -84,23 +86,20 @@ public enum ApplicationBundleVerifier {
         guard url.isFileURL,lstat(url.path,&s)==0,s.st_mode & S_IFMT==S_IFDIR else { throw UpdateError.invalidManifest }
         return s
     }
-    static func nativeThinMachO(_ url: URL) throws {
-        let fd=open(url.path,O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd>=0 else { throw UpdateError.invalidManifest }
-        defer{ close(fd) }
-        var s=stat()
-        guard fstat(fd,&s)==0,s.st_mode & S_IFMT==S_IFREG,s.st_nlink==1,s.st_size>=32 else { throw UpdateError.invalidManifest }
-        var bytes=[UInt8](repeating:0,count:32)
-        let count=bytes.withUnsafeMutableBytes{Darwin.pread(fd,$0.baseAddress,$0.count,0)}
-        #if arch(arm64)
-        let native:[UInt8]=[0x0c,0,0,1]
-        #elseif arch(x86_64)
-        let native:[UInt8]=[0x07,0,0,1]
-        #else
-        throw UpdateError.unsupportedBuild
-        #endif
-        guard count==bytes.count, Array(bytes.prefix(4))==[0xcf,0xfa,0xed,0xfe],
-              Array(bytes[4..<8])==native,Array(bytes[12..<16])==[2,0,0,0] else { throw UpdateError.unsupportedBuild }
+    /// Other programs next to the main one. The app's own signature seals each
+    /// of them; here they must also be real Mac code from the same team.
+    private static func verifyCompanions(in macos:URL,policy:ApplicationBundlePolicy) throws {
+        let names=try FileManager.default.contentsOfDirectory(atPath:macos.path)
+        guard names.contains(policy.executable),names.count<=64 else { throw UpdateError.invalidManifest }
+        for name in names where name != policy.executable {
+            let file=macos.appendingPathComponent(name)
+            let processors=try ProgramFile.processors(of:file,kinds:[.program,.library,.plugin])
+            for info in try SignedSlices.information(of:file,processors:processors).values {
+                guard (info[kSecCodeInfoTeamIdentifier as String] as? String)?.utf8.elementsEqual(policy.teamID.utf8)==true,
+                      let flags=(info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value,
+                      flags & SecCodeSignatureFlags.runtime.rawValue != 0 else { throw UpdateError.invalidSignature }
+            }
+        }
     }
 
     public static func verify(at input:URL,policy:ApplicationBundlePolicy) throws -> VerifiedApplicationBundle {
@@ -112,23 +111,35 @@ public enum ApplicationBundleVerifier {
         let contents=url.appendingPathComponent("Contents"), macos=contents.appendingPathComponent("MacOS")
         _=try directory(contents); _=try directory(macos)
         let exec=macos.appendingPathComponent(policy.executable)
-        try nativeThinMachO(exec)
-        guard try FileManager.default.contentsOfDirectory(atPath:macos.path)==[policy.executable] else { throw UpdateError.invalidManifest }
+        let processors=try ProgramFile.runnableProcessors(of:exec)
         var requirement:SecRequirement?, staticCode:SecStaticCode?
         let flags=SecCSFlags(rawValue:kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate |
                              kSecCSRestrictSymlinks | kSecCSRestrictSidebandData)
         guard SecRequirementCreateWithString(policy.requirement as CFString,[],&requirement)==errSecSuccess,let requirement,
               SecStaticCodeCreateWithPath(url as CFURL,[],&staticCode)==errSecSuccess,let staticCode,
               SecStaticCodeCheckValidity(staticCode,flags,requirement)==errSecSuccess else { throw UpdateError.invalidSignature }
-        var raw:CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode,SecCSFlags(rawValue:kSecCSSigningInformation),&raw)==errSecSuccess,
-              let info=raw as? [String:Any],
-              (info[kSecCodeInfoTeamIdentifier as String] as? String)?.utf8.elementsEqual(policy.teamID.utf8)==true,
+        try verifyCompanions(in:macos,policy:policy)
+        // Every half of a universal app is held to the same policy, also the
+        // half this Mac does not run: it is signed separately and can differ.
+        var codeIDs:[Processor:String]=[:]
+        for (processor,info) in try SignedSlices.information(of:url,processors:processors) {
+            codeIDs[processor]=try verifySigning(info,exec:exec,policy:policy)
+        }
+        guard let running=Processor.running,let codeID=codeIDs[running] else { throw UpdateError.unsupportedBuild }
+        let after=try directory(url)
+        guard before.st_dev==after.st_dev,before.st_ino==after.st_ino,before.st_dev>0,before.st_ino>0 else { throw UpdateError.invalidManifest }
+        return VerifiedApplicationBundle(policy:policy,codeID:codeID,sliceCodeIDs:codeIDs,
+                                         device:UInt64(before.st_dev),inode:UInt64(before.st_ino))
+    }
+
+    /// Returns the code hash when this half matches the policy exactly.
+    private static func verifySigning(_ info:[String:Any],exec:URL,policy:ApplicationBundlePolicy) throws -> String {
+        guard (info[kSecCodeInfoTeamIdentifier as String] as? String)?.utf8.elementsEqual(policy.teamID.utf8)==true,
               (info[kSecCodeInfoIdentifier as String] as? String)?.utf8.elementsEqual(policy.bundleID.utf8)==true,
               let signingFlags=(info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value,
               signingFlags & SecCodeSignatureFlags.runtime.rawValue != 0,
               info[kSecCodeInfoTimestamp as String] is Date,
-              let hash=info[kSecCodeInfoUnique as String] as? Data,hash.count==20,
+              let codeID=SignedSlices.codeID(info),
               let plist=info[kSecCodeInfoPList as String] as? [String:Any],
               (plist["CFBundleIdentifier"] as? String)?.utf8.elementsEqual(policy.bundleID.utf8)==true,
               (plist["CFBundleVersion"] as? String)?.utf8.elementsEqual(String(policy.build).utf8)==true,
@@ -149,9 +160,6 @@ public enum ApplicationBundleVerifier {
             observed=[:]
         }
         guard try BundleEntitlementValue.decode(observed)==policy.entitlements else { throw UpdateError.invalidSignature }
-        let after=try directory(url)
-        guard before.st_dev==after.st_dev,before.st_ino==after.st_ino,before.st_dev>0,before.st_ino>0 else { throw UpdateError.invalidManifest }
-        return VerifiedApplicationBundle(policy:policy,codeID:hash.map{String(format:"%02x",$0)}.joined(),
-                                         device:UInt64(before.st_dev),inode:UInt64(before.st_ino))
+        return codeID
     }
 }
