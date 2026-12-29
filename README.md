@@ -241,7 +241,7 @@ No. Follow the [changelog](CHANGELOG.md) and [releases](https://github.com/Onurr
 - [Working with AI coding agents](docs/AI-INTEGRATION.md)
 - [Security policy and threat model](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+- [Changelog](CHANGELOG.md) and [how to move to a new version](docs/UPGRADING.md)
 
 ## Contributing
 
