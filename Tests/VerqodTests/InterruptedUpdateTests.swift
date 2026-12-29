@@ -178,7 +178,7 @@ final class InterruptedUpdateTests: XCTestCase {
             func checkpointStatus() async throws -> VerqodCheckpointStatus { .ready }
             func perform(_ operation: VerqodCheckpointOperation) async throws {}
             func manualReason() -> String? { nil }
-            func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate { throw UpdateError.invalidTransition }
+            func prepare(_ offer: VerqodUpdateOffer, progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedUpdate { throw UpdateError.invalidTransition }
             func confirmRecovery(_ transaction: UUID) async throws {}
             func confirmRecovery(caseID: UUID, markerDigest: Data) async throws {}
             func reportLaunch() async throws { throw UpdateError.invalidTransition }

@@ -110,7 +110,7 @@ swift run -c release verqod seal build/MyApp.app --plan verqod.json --identity "
   --helper-profile Helper.provisionprofile --output signed
 ```
 
-You need one thing from Apple's developer website: a Developer ID provisioning profile for the helper's identifier, which `init` prints. In the app itself, use `VerqodUpdater`; the [sample app](Examples/SampleApp) shows every step in one file.
+You need one thing from Apple's developer website: a Developer ID provisioning profile for the helper's identifier, which `init` prints. In the app itself, use `VerqodUpdater`, and `VerqodUpdateWindow` from the `VerqodUI` library for a finished window in English and Turkish; the [sample app](Examples/SampleApp) shows every step in one file.
 
 ### Check your app
 
@@ -182,7 +182,7 @@ Verqod is a Swift library, not an MCP server. Claude Code, Codex, Cursor and sim
 |---|---|---|
 | Maturity | Developer preview | Production, widely used |
 | Language and scope | Swift package for one constrained update path | Full framework with UI, for Cocoa, SwiftUI, Qt and others |
-| Update interface | You build it; the sample app has a simple one to copy | Included, customizable |
+| Update interface | Optional ready-made window in English and Turkish | Included, customizable |
 | Apps that need administrator rights | Not supported by design; manual download instead | See the Sparkle documentation |
 
 Consider Verqod if you want to study, test or help shape a small rootless updater. Choose Sparkle if you need to ship updates now. Verqod makes no claim to be more secure than Sparkle.
@@ -212,7 +212,7 @@ The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 
 - Update protection has to be set up again on a new Mac. After Migration Assistant, the setup accepts only a feed at least as new as the one the old Mac had seen.
 - After an interrupted update, for example by a power cut, the app checks at the next launch what was left behind and usually clears it up without asking. If a new version stops before it could prove that it works, the user has to decide. This has unit tests; it has not been tried with a real power cut.
 - The helper's provisioning profile is checked against the current date at run time, so an expired profile or signing certificate blocks updates until the user installs a new version manually.
-- Hosting the feed, keeping the keys safe and showing the update window are your job. The sample app has a simple window to copy.
+- Hosting the feed and keeping the keys safe are your job.
 
 More detail is in the [security policy](SECURITY.md) and the [integration guide](docs/INTEGRATION.md).
 
@@ -228,7 +228,7 @@ No. The helper runs once per update as the current user and then exits. If the a
 
 ### Does Verqod work with SwiftUI and AppKit?
 
-Yes. It has no user interface of its own, so you call it from either one.
+Yes. The optional `VerqodUI` library has a ready-made window that you open from either one. You can also draw your own on top of `VerqodUpdater`.
 
 ### Can I host updates on GitHub Releases?
 

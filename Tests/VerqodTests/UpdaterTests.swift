@@ -23,7 +23,7 @@ final class UpdaterTests: XCTestCase {
         func checkpointStatus() async throws -> VerqodCheckpointStatus { status }
         func perform(_ operation: VerqodCheckpointOperation) async throws { note(operation.rawValue); status = .ready }
         func manualReason() -> String? { manual }
-        func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate {
+        func prepare(_ offer: VerqodUpdateOffer, progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedUpdate {
             note("prepare")
             if prepareFails { throw UpdateError.archiveMismatch }
             return PreparedUpdate(start: { gate, ticket, _ in

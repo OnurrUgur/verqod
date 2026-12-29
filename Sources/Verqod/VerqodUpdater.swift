@@ -42,6 +42,8 @@ public final class VerqodUpdater: ObservableObject {
     @Published public private(set) var repair: Repair?
     @Published public private(set) var phase = Phase.idle
     @Published public private(set) var problem: Problem?
+    /// The finished part of the download, from 0 to 1.
+    @Published public private(set) var downloadProgress: Double?
     /// Ask it before each piece of work that a restart must not interrupt.
     public let gate: UpdateAdmissionGate
     public let manualDownload: URL
@@ -207,7 +209,16 @@ public final class VerqodUpdater: ObservableObject {
         case .unavailable: throw report(.protectionUnavailable)
         }
         let update: PreparedUpdate
-        do { update = try await engine.prepare(offer) } catch { throw report(Task.isCancelled ? .cancelled : .failed) }
+        do {
+            defer { downloadProgress = nil }
+            update = try await engine.prepare(offer) { [weak self] part in
+                // Whole percents are enough for a progress bar.
+                Task { @MainActor in
+                    guard let self, self.phase == .downloading, part >= (self.downloadProgress ?? -1) + 0.01 || part == 1 else { return }
+                    self.downloadProgress = part
+                }
+            }
+        } catch { throw report(Task.isCancelled ? .cancelled : .failed) }
         guard !Task.isCancelled else { update.discard(); throw report(.cancelled) }
 
         advance(.finishingWork)
@@ -340,7 +351,7 @@ protocol UpdaterEngine: Sendable {
     func checkpointStatus() async throws -> VerqodCheckpointStatus
     func perform(_ operation: VerqodCheckpointOperation) async throws
     func manualReason() -> String?
-    func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate
+    func prepare(_ offer: VerqodUpdateOffer, progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedUpdate
     func confirmRecovery(_ transaction: UUID) async throws
     func confirmRecovery(caseID: UUID, markerDigest: Data) async throws
     func reportLaunch() async throws
@@ -363,8 +374,8 @@ private struct LiveEngine: UpdaterEngine {
         if case .manual(_, let reason) = client.preflight() { return reason }
         return nil
     }
-    func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate {
-        let prepared = try await client.prepare(offer)
+    func prepare(_ offer: VerqodUpdateOffer, progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedUpdate {
+        let prepared = try await client.prepare(offer, progress: progress)
         return PreparedUpdate(start: { gate, ticket, transaction in
             try await Task.detached { try client.start(prepared, gate: gate, drain: ticket, transaction: transaction) }.value
         }, discard: { prepared.discard() })
