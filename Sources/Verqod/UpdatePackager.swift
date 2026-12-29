@@ -40,13 +40,13 @@ package struct PackagedUpdate: Codable, Equatable, Sendable {
 /// install. Before writing, it reads the archive back with the engine's reader,
 /// unpacks it to a private temporary folder and runs doctor on that copy.
 package enum UpdatePackager {
-    struct Item: Equatable { let path: String, data: Data?, mode: UInt16 }
+    struct Item: Equatable { let path: String, content: ValidatedArchive.Content, mode: UInt16 }
 
     package static func pack(app input: URL, into folder: URL, ownLoader: Bool = false) throws -> PackagedUpdate {
         let app = input.standardizedFileURL
         let items: [Item]
         do { items = try contents(of: app) } catch {
-            // Links, special files and oversized apps end here. Doctor names them.
+            // Some links, special files and oversized apps end here. Doctor names them.
             let report = IntegrationDiagnostics.inspect(app: app, ownLoader: ownLoader)
             throw report.hasFailure ? PackagingError.doctorFoundProblems(report) : error
         }
@@ -68,14 +68,18 @@ package enum UpdatePackager {
             guard lstat(url.path, &node) == 0 else { throw PackagingError.unreadable(path) }
             switch node.st_mode & S_IFMT {
             case S_IFDIR:
-                items.append(Item(path: path, data: nil, mode: 0o755))
+                items.append(Item(path: path, content: .folder, mode: 0o755))
                 guard items.count <= ArchiveLimits.production.maximumEntries,
                       let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { throw PackagingError.unreadable(path) }
                 for name in names.sorted() { try visit(url.appendingPathComponent(name), path + "/" + name) }
             case S_IFREG:
                 total += Int(node.st_size)
                 guard total <= ArchiveLimits.production.maximumTotalBytes, let data = read(url, expecting: node) else { throw PackagingError.unreadable(path) }
-                items.append(Item(path: path, data: data, mode: node.st_mode & 0o111 != 0 ? 0o755 : 0o644))
+                items.append(Item(path: path, content: .file(data), mode: node.st_mode & 0o111 != 0 ? 0o755 : 0o644))
+            case S_IFLNK:
+                guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path),
+                      AARFixtureReader.validLink(path.split(separator: "/").map(String.init), target: target) else { throw PackagingError.unreadable(path) }
+                items.append(Item(path: path, content: .link(target), mode: 0o755))
             default: throw PackagingError.unreadable(path)
             }
         }
@@ -109,14 +113,16 @@ package enum UpdatePackager {
         defer { if encoderOpen { try? encoder.close() } }
         let content = ArchiveHeader.FieldKey("DAT")
         for item in items {
-            let type: ArchiveHeader.EntryType = item.data == nil ? .directory : .regularFile
+            let type: ArchiveHeader.EntryType
+            switch item.content { case .folder: type = .directory; case .file: type = .regularFile; case .link: type = .link }
             let header = ArchiveHeader()
             header.append(.string(key: ArchiveHeader.FieldKey("PAT"), value: item.path))
             header.append(.uint(key: ArchiveHeader.FieldKey("TYP"), value: UInt64(type.rawValue)))
             header.append(.uint(key: ArchiveHeader.FieldKey("MOD"), value: UInt64(item.mode)))
-            if let data = item.data { header.append(.blob(key: content, size: UInt64(data.count))) }
+            if case .file(let data) = item.content { header.append(.blob(key: content, size: UInt64(data.count))) }
+            if case .link(let target) = item.content { header.append(.string(key: ArchiveHeader.FieldKey("LNK"), value: target)) }
             try encoder.writeHeader(header)
-            if let data = item.data, !data.isEmpty { try data.withUnsafeBytes { try encoder.writeBlob(key: content, from: $0) } }
+            if case .file(let data) = item.content, !data.isEmpty { try data.withUnsafeBytes { try encoder.writeBlob(key: content, from: $0) } }
         }
         encoderOpen = false
         try encoder.close()
@@ -145,7 +151,7 @@ package enum UpdatePackager {
 
     private static func inspectUnpackedCopy(of bytes: Data, items: [Item], ownLoader: Bool) throws -> (config: [String: Any], size: UInt64) {
         let parsed = try readBack(bytes, root: items[0].path)
-        guard parsed.entries.map({ Item(path: $0.components.joined(separator: "/"), data: $0.data, mode: $0.mode) }) == items,
+        guard parsed.entries.map({ Item(path: $0.path, content: $0.content, mode: $0.mode) }) == items,
               bytes.count <= ArchiveLimits.production.maximumTotalBytes else { throw PackagingError.archiveRefused }
         let stage = try FixtureStage.create(from: parsed)
         defer { try? FileManager.default.removeItem(at: stage.root) }

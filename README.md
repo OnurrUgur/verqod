@@ -195,9 +195,9 @@ The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 
 ## Known limitations
 
 - Automatic installation works for apps the current user can write to. A universal app that the user runs with Rosetta on an Apple silicon Mac is not updated automatically.
-- Universal apps have unit tests, but no signed universal app has updated itself with Verqod yet.
+- Universal apps and embedded frameworks have unit tests, but no signed app with them has updated itself with Verqod yet.
 - A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be re-signed regularly.
-- Archives can hold only regular files and folders: up to 1,024 entries and 64 MiB. Symbolic links are refused, so apps with embedded frameworks in the standard layout do not work yet. `Contents/MacOS` may hold more programs, signed by the same team, but no scripts.
+- Archives can hold up to 1,024 entries and 64 MiB. Symbolic links are accepted only inside a framework, such as `Versions/Current`, and only to something in the folder that holds the link or below it. `Contents/MacOS` may hold more programs, signed by the same team, but no scripts.
 - Each update keeps the previous app in a hidden folder next to the new one, and Verqod does not delete it.
 - Update protection does not move to a new Mac with Migration Assistant; automatic updates stay off there for now.
 - An update interrupted at the wrong moment can need explicit recovery with a signed copy of the app. Verqod never resets its protected state on its own.
