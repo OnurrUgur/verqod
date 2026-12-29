@@ -120,6 +120,20 @@ final class KeyAuthorityTests: XCTestCase {
             XCTAssertEqual(c.status(),.ready)
             XCTAssertThrowsError(try c.check(authorization:grant,manifest:manifest(old,sequence:21),now:now))
 
+            // Evidence that nobody signed gives an ordinary first setup, as an empty folder does.
+            for damaged in [Data("{}".utf8),nil] as [Data?] {
+                try? FileManager.default.removeItem(at:dir.appendingPathComponent("checkpoint.json"))
+                if let damaged {
+                    try damaged.write(to:dir.appendingPathComponent("checkpoint.json"))
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:dir.appendingPathComponent("checkpoint.json").path)
+                }
+                let next=ProtectedAnchorCoordinator(directory:dir,authority:try authority(),backend:FixtureAnchorBackend(),policy:policy)
+                XCTAssertThrowsError(try next.provisionAfterMigration(authorization:grant,manifest:manifest(new,sequence:20),now:now))
+                try next.provisionAfterMigration(authorization:grant,manifest:manifest(old,sequence:20),now:now)
+                XCTAssertEqual(next.status(),.ready)
+                try? FileManager.default.removeItem(at:dir.appendingPathComponent("checkpoint.json"))
+            }
+
             // The same or a newer release, also under a newer authorization.
             for (a,m) in [(grant,try manifest(old,sequence:20)),(grant,try manifest(old,sequence:25)),
                           (try authorization(new,epoch:2,lower:100,upper:199),try manifest(new,sequence:100))] {
@@ -390,7 +404,7 @@ final class KeyAuthorityTests: XCTestCase {
         XCTAssertEqual(coordinator.status(),.unprovisioned)
         XCTAssertFalse(FileManager.default.fileExists(atPath:directory.path))
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-        XCTAssertEqual(coordinator.status(),.unavailable)
+        XCTAssertEqual(coordinator.status(),.unprovisioned,"nothing in it that could be protected")
         try coordinator.provision(authorization:authorization(old),now:now)
         XCTAssertEqual(coordinator.status(),.ready)
         let protected=backend.data
@@ -398,7 +412,7 @@ final class KeyAuthorityTests: XCTestCase {
         XCTAssertEqual(coordinator.status(),.unprovisioned,"signed evidence from another Mac")
         let file=directory.appendingPathComponent("checkpoint.json"),evidence=try Data(contentsOf:file)
         try Data("{}".utf8).write(to:file);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
-        XCTAssertEqual(coordinator.status(),.unavailable,"evidence that nobody signed")
+        XCTAssertEqual(coordinator.status(),.unprovisioned,"evidence that nobody signed says nothing")
         try evidence.write(to:file);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
         backend.data=protected
         try FileManager.default.removeItem(at:directory.appendingPathComponent("checkpoint.json"))

@@ -10,7 +10,7 @@ public struct CheckedArchive: Sendable {
 }
 
 /// The same evidence for an archive that stays on disk. Its size and hash
-/// were taken while the private copy was written, and the copy can't change.
+/// were taken while the private copy was written; the reader checks them again.
 struct CheckedArchiveFile: Sendable {
     let release: VerifiedRelease
     let file: PrivateFile

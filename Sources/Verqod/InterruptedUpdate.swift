@@ -37,6 +37,7 @@ struct InterruptedUpdate {
         switch marker.status() {
         case .clear: return .unresolved
         case .pending(let transaction):
+            guard !marker.belongsToAnotherCopy(than: application, transaction: transaction) else { return .unresolved }
             // Takes the helper's lock: from here on no update can run.
             guard let claim = try? marker.claimRecovery(transaction: transaction), let running = runningDigest() else { return .unresolved }
             let record: InstallRecord?
@@ -57,7 +58,7 @@ struct InterruptedUpdate {
             return .needsConfirmation(confirmation)
         case .unavailable:
             // A marker that was cut short was written before anything else happened.
-            guard let claim = try? marker.claimMalformedRecovery(), let running = runningDigest(),
+            guard !marker.belongsToAnotherCopy(than: application, transaction: nil), let claim = try? marker.claimMalformedRecovery(), let running = runningDigest(),
                   let records = InstallRecord.all(besides: application), !records.contains(where: { $0.isUnconfirmed(running) }),
                   (try? marker.finishMalformedRecovery(claim)) == true else { return .unresolved }
             return .finished(.keptPreviousVersion)
@@ -72,7 +73,7 @@ struct InterruptedUpdate {
         var code: SecCode?, requirement: SecRequirement?
         guard SecRequirementCreateWithString("(\(identity.requirement)) and cdhash H\"\(bundle.codeID)\"" as CFString, [], &requirement) == errSecSuccess,
               SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { return nil }
-        return bundle.codeID
+        return bundle.wholeCodeID
     }
 }
 
@@ -99,12 +100,14 @@ struct InstallRecord {
             else { return .unreadable }
         return .found(record)
     }
-    /// Nil when any of them can't be read.
+    /// Nil when any of this user's own can't be read.
     static func all(besides application: URL) -> [InstallRecord]? {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: application.deletingLastPathComponent().path) else { return nil }
         var result: [InstallRecord] = []
         for name in names where name.hasPrefix(prefix) {
             guard let transaction = UUID(uuidString: String(name.dropFirst(prefix.count))) else { continue }
+            var node = stat()
+            if lstat(application.deletingLastPathComponent().appendingPathComponent(name).path, &node) == 0, node.st_uid != geteuid() { continue }
             switch read(besides: application, transaction: transaction) {
             case .found(let record): result.append(record)
             case .absent: continue
@@ -145,11 +148,20 @@ enum UpdateLeftovers {
                 }
                 try? FileManager.default.removeItem(at: folder)
             } else if name.hasPrefix(InstallRecord.prefix), let transaction = UUID(uuidString: String(name.dropFirst(InstallRecord.prefix.count))) {
-                guard isPrivateFolder(folder), case .found(let record) = InstallRecord.read(besides: application, transaction: transaction),
+                guard isPrivateFolder(folder) else { continue }
+                // A helper that stopped at once leaves an empty journal, which names no owner.
+                if isOldEmptyJournal(folder) { try? FileManager.default.removeItem(at: folder); continue }
+                guard case .found(let record) = InstallRecord.read(besides: application, transaction: transaction),
                       record.prior.codeDigest == running || record.candidate.codeDigest == running else { continue }
                 try? FileManager.default.removeItem(at: folder)
             }
         }
+    }
+    private static func isOldEmptyJournal(_ folder: URL) -> Bool {
+        var node = stat()
+        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path), Set(contents).isSubset(of: ["checkpoint.lock"]),
+              lstat(folder.path, &node) == 0 else { return false }
+        return Date().timeIntervalSince1970 - Double(node.st_mtimespec.tv_sec) > 86400
     }
     private static func isPrivateFolder(_ folder: URL) -> Bool {
         var node = stat()

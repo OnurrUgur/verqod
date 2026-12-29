@@ -6,7 +6,7 @@ import Verqod
 @MainActor
 final class UpdateModel: ObservableObject {
     enum Screen: Equatable {
-        case checking, upToDate, needsNewerOS(String), offer, checkFailed
+        case checking, upToDate, needsNewerOS(String), offer, checkFailed, updatesOff
         /// Installing; the updater's phase has the details.
         case working
         case setup, repair
@@ -31,6 +31,7 @@ final class UpdateModel: ObservableObject {
     var isIdle: Bool { updater.phase == .idle }
 
     func check() async {
+        if updater.phase == .recovery, screen != .problem(.outcomeUnknown) { screen = .updatesOff }
         guard isIdle else { return }
         screen = .checking
         offer = nil

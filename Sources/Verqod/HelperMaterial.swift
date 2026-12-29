@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Darwin
 
@@ -62,6 +63,12 @@ struct HelperMaterial {
         guard result==names else{throw UpdateError.invalidSignature}
     }
     private static func read(_ name:String,dir:Int32,maximum:Int)throws->(PrivateFile,Identity) {
+        let (file,identity)=try inspect(name,dir:dir,maximum:maximum){try PrivateFile.copy(from:$0,maximum:maximum)}
+        guard file.size==identity.size else{throw UpdateError.invalidSignature}
+        return (file,identity)
+    }
+    /// Only a private file of this user that stays the same while `body` reads it.
+    private static func inspect<Result>(_ name:String,dir:Int32,maximum:Int,_ body:(Int32)throws->Result)throws->(Result,Identity) {
         let fd=openat(dir,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)
         guard fd>=0 else{throw UpdateError.invalidSignature}
         defer{close(fd)}
@@ -69,11 +76,9 @@ struct HelperMaterial {
         guard fstat(fd,&before)==0,before.st_mode&S_IFMT==S_IFREG,before.st_uid==geteuid(),
               before.st_mode&0o777==0o600,before.st_nlink==1,before.st_size>0,before.st_size<=maximum
             else{throw UpdateError.invalidSignature}
-        let data=try PrivateFile.copy(from:fd,maximum:maximum)
-        guard data.size==before.st_size,fstat(fd,&after)==0,after.st_dev==before.st_dev,after.st_ino==before.st_ino,
-              after.st_size==before.st_size,after.st_nlink==1,Identity(after)==Identity(before)
-            else{throw UpdateError.invalidSignature}
-        return (data,Identity(after))
+        let result=try body(fd)
+        guard fstat(fd,&after)==0,after.st_nlink==1,Identity(after)==Identity(before) else{throw UpdateError.invalidSignature}
+        return (result,Identity(after))
     }
     static func read(directory:URL,maximumAssetBytes:Int)throws->Self {
         try checkLimit(maximumAssetBytes)
@@ -93,29 +98,46 @@ struct HelperMaterial {
     /// follow a path; validate the exact private temporary directory, original
     /// inode metadata and contents first. Keep ambiguous/changed material.
     func removeAfterTerminalOutcome()throws {
+        try Self.remove(directory,identity:directoryIdentity,contents:[
+            ("authorization.json",authorization.count,sha256Hex(authorization),fileIdentities["authorization.json"]),
+            ("manifest.json",manifest.count,sha256Hex(manifest),fileIdentities["manifest.json"]),
+            ("asset.aar",asset.size,asset.sha256,fileIdentities["asset.aar"])])
+    }
+    /// The host's own download that no helper has received.
+    static func removeUnused(directory:URL,authorization:Data,manifest:Data,assetBytes:Int,assetSHA256:String)throws {
+        try remove(directory,identity:nil,contents:[("authorization.json",authorization.count,sha256Hex(authorization),nil),
+            ("manifest.json",manifest.count,sha256Hex(manifest),nil),("asset.aar",assetBytes,assetSHA256,nil)])
+    }
+    /// Reads the files where they are: deleting a download must not need space for another copy.
+    private static func remove(_ directory:URL,identity:Identity?,contents:[(name:String,size:Int,sha256:String,identity:Identity?)])throws {
         let temp=URL(fileURLWithPath:"/tmp").resolvingSymlinksInPath()
         let name=directory.lastPathComponent
         guard directory.deletingLastPathComponent().path==temp.path,
               name.hasPrefix("verqod-material-"),name.utf8.count=="verqod-material-".utf8.count+6
             else{throw UpdateError.invalidConfiguration}
-        let fd=try Self.directoryFD(directory);defer{close(fd)}
+        let fd=try directoryFD(directory);defer{close(fd)}
         var root=stat()
-        guard fstat(fd,&root)==0,Identity(root)==directoryIdentity else{throw UpdateError.invalidSignature}
-        try Self.exactNames(fd)
-        for (name,size,sha256) in [("authorization.json",authorization.count,sha256Hex(authorization)),("manifest.json",manifest.count,sha256Hex(manifest)),
-                                   ("asset.aar",asset.size,asset.sha256)] {
-            let actual=try Self.read(name,dir:fd,maximum:size)
-            guard actual.0.size==size,actual.0.sha256==sha256,actual.1==fileIdentities[name] else{throw UpdateError.invalidSignature}
+        guard fstat(fd,&root)==0,identity==nil || Identity(root)==identity else{throw UpdateError.invalidSignature}
+        try exactNames(fd)
+        var found:[String:Identity]=[:]
+        for file in contents {
+            let actual=try inspect(file.name,dir:fd,maximum:file.size){source in
+                var hash=SHA256(),size=0
+                try PrivateFile.eachChunk(of:source){hash.update(bufferPointer:$0);size+=$0.count}
+                return (size,PrivateFile.hex(hash.finalize()))
+            }
+            guard actual.0==(file.size,file.sha256),file.identity==nil || actual.1==file.identity else{throw UpdateError.invalidSignature}
+            found[file.name]=actual.1
         }
-        try Self.exactNames(fd)
-        for name in Self.names {
+        try exactNames(fd)
+        for name in names {
             var node=stat()
-            guard fstatat(fd,name,&node,AT_SYMLINK_NOFOLLOW)==0,Identity(node)==fileIdentities[name],
+            guard fstatat(fd,name,&node,AT_SYMLINK_NOFOLLOW)==0,Identity(node)==found[name],
                   unlinkat(fd,name,0)==0 else{throw UpdateError.invalidSignature}
         }
         var named=stat()
         guard lstat(directory.path,&named)==0,named.st_mode&S_IFMT==S_IFDIR,
-              named.st_dev==directoryIdentity.device,named.st_ino==directoryIdentity.inode,
+              named.st_dev==root.st_dev,named.st_ino==root.st_ino,
               rmdir(directory.path)==0 else{throw UpdateError.invalidTransition}
     }
     private static func write(_ data:PrivateFile,name:String,dir:Int32)throws {

@@ -150,7 +150,8 @@ enum AARFixtureReader {
                   limits.maximumEntries > 0, (1...ArchiveLimits.ceiling).contains(limits.maximumFileBytes),
                   (1...ArchiveLimits.ceiling).contains(limits.maximumTotalBytes) else { throw FixtureArchiveError.invalidFormat }
             // No decompression stage: only raw Apple Archive, already authenticated and exact-size checked.
-            let entries = try checked.file.withDecoder { try decode($0, root: root, limits: limits) }
+            // The hash of exactly the bytes that were decoded, not of what was once written.
+            let entries = try checked.file.withDecoder(sha256: checked.release.manifest.sha256) { try decode($0, root: root, limits: limits) }
             return ValidatedArchive(root: root, entries: entries, source: checked.file)
         }
         catch let error as FixtureArchiveError { throw error }

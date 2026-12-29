@@ -79,7 +79,7 @@ final class LaunchServicesCandidate {
             }
             // A late OS callback may still launch the application. The caller
             // must preserve both bundles and require recovery on timeout.
-            DispatchQueue.main.asyncAfter(deadline:.now()+10){latch.finish(.failure(UpdateError.invalidTransition))}
+            DispatchQueue.main.asyncAfter(deadline:.now()+60){latch.finish(.failure(UpdateError.invalidTransition))}
         }
         guard let observed=launched.bundleURL,observed.standardizedFileURL.path.utf8.elementsEqual(url.standardizedFileURL.path.utf8),
               launched.bundleIdentifier==bundle.bundleID else{throw UpdateError.invalidSignature}

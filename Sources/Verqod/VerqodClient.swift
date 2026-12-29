@@ -94,8 +94,8 @@ public struct VerqodPreparedUpdate:Sendable {
     fileprivate let materialDirectory:URL
     /// Deletes the unused download after checking that it is still our own folder.
     func discard() {
-        guard let material=try? HelperMaterial.read(directory:materialDirectory,maximumAssetBytes:Int(clamping:offer.release.manifest.assetSize)) else{return}
-        try? material.removeAfterTerminalOutcome()
+        try? HelperMaterial.removeUnused(directory:materialDirectory,authorization:offer.authorization,manifest:offer.manifest,
+            assetBytes:Int(clamping:offer.release.manifest.assetSize),assetSHA256:offer.release.manifest.sha256)
     }
 }
 public final class VerqodHostHandoff: @unchecked Sendable {

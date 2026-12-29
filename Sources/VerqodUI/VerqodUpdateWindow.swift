@@ -35,7 +35,6 @@ public final class VerqodUpdateWindow: NSObject, NSWindowDelegate {
     /// Shows the window and looks for a new version.
     @objc public func checkForUpdates(_ sender: Any? = nil) {
         show()
-        guard model.isIdle else { return }
         Task { await model.check() }
     }
 

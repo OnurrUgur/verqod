@@ -124,6 +124,28 @@ final class InterruptedUpdateTests: XCTestCase {
         assertFinished(open(old), .keptPreviousVersion, "old version")
     }
 
+    func testAnotherCopyNeverJudgesThisCopysUpdate() throws {
+        let copy = folder.appendingPathComponent("Downloads/Demo.app")
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        func openCopy(_ codeID: String) -> InterruptedUpdate.Outcome { InterruptedUpdate(marker: marker, application: copy) { codeID }.resolve() }
+        try marker.noteTarget(app, transaction: transaction)
+        try interrupt(at: .swapped)
+        assertUnresolved(openCopy(old), "an old copy in Downloads")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: journalFolder.path))
+        // The updated copy itself still decides, and so does the last copy that is left.
+        assertFinished(open(new, alreadyHealthy: true), .finishedUpdate, "the updated copy")
+        try marker.noteTarget(app, transaction: transaction)
+        try interrupt(at: .swapped)
+        try FileManager.default.removeItem(at: app)
+        assertFinished(openCopy(old), .keptPreviousVersion, "the updated copy was deleted")
+        // A note about an older update says nothing about this one.
+        try marker.noteTarget(app, transaction: UUID())
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try interrupt(at: nil)
+        XCTAssertFalse(marker.belongsToAnotherCopy(than: copy, transaction: transaction))
+        assertFinished(openCopy(old), .keptPreviousVersion, "old note")
+    }
+
     // MARK: Leftovers
 
     private func stage(_ name: String, bundle: String?, identifier: String?) throws -> URL {
@@ -156,6 +178,10 @@ final class InterruptedUpdateTests: XCTestCase {
         try Data("keep".utf8).write(to: outside.appendingPathComponent("file"))
         try FileManager.default.createSymbolicLink(at: removed[1].appendingPathComponent("Demo.app/link"), withDestinationURL: outside)
 
+        // Journals that a helper left before it wrote anything.
+        let parent = app.deletingLastPathComponent(), stale = parent.appendingPathComponent(InstallRecord.prefix + id()), fresh = parent.appendingPathComponent(InstallRecord.prefix + id())
+        for journal in [stale, fresh] { try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -200_000)], ofItemAtPath: stale.path)
         let names = [loose: "loose", several: "several", link: "link"]
         try interrupt(at: .committed)
         UpdateLeftovers.remove(besides: app, product: product, runningCodeID: new, marker: marker)
@@ -164,8 +190,8 @@ final class InterruptedUpdateTests: XCTestCase {
         UpdateLeftovers.remove(besides: app, product: product, runningCodeID: other, marker: marker)
         XCTAssertTrue(FileManager.default.fileExists(atPath: journalFolder.path), "a journal about other code")
         UpdateLeftovers.remove(besides: app, product: product, runningCodeID: new, marker: marker)
-        for item in removed + [journalFolder] { XCTAssertFalse(FileManager.default.fileExists(atPath: item.path), item.lastPathComponent) }
-        for item in kept + [loose, several, link, outside.appendingPathComponent("file")] { XCTAssertTrue(FileManager.default.fileExists(atPath: item.path), "\(names[item] ?? "kept") \(item.lastPathComponent)") }
+        for item in removed + [journalFolder, stale] { XCTAssertFalse(FileManager.default.fileExists(atPath: item.path), item.lastPathComponent) }
+        for item in kept + [loose, several, link, fresh, outside.appendingPathComponent("file")] { XCTAssertTrue(FileManager.default.fileExists(atPath: item.path), "\(names[item] ?? "kept") \(item.lastPathComponent)") }
     }
 
     // MARK: In the updater
@@ -184,6 +210,7 @@ final class InterruptedUpdateTests: XCTestCase {
             func reportLaunch() async throws { throw UpdateError.invalidTransition }
             func refuseLaunch() async {}
             func quit() {}
+            var application: URL? { nil }
             func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome { resolve(marker, alreadyHealthy) }
             func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
         }

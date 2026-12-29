@@ -25,7 +25,7 @@ final class RootlessInstallTransaction {
     }
     private static func recoveryIdentity(_ evidence:NotarizedApplicationEvidence)->RecoveryBundleIdentity {
         let bundle=evidence.bundle
-        return RecoveryBundleIdentity(device:bundle.device,inode:bundle.inode,codeDigest:sha256Hex(Data(bundle.codeID.utf8)))
+        return RecoveryBundleIdentity(device:bundle.device,inode:bundle.inode,codeDigest:sha256Hex(Data(bundle.wholeCodeID.utf8)))
     }
     private func observations()throws->(RecoveryBundleIdentity,RecoveryBundleIdentity) {
         let actual=try staged.observePair()

@@ -219,7 +219,7 @@ public enum VerqodHelperRuntime {
             guard proof.application.path==installed.path else{throw UpdateError.invalidSignature}
             var prepared:StagedUpdateCandidate?,preparedInstall:RootlessInstallTransaction?
             _=try PeerResponse(transaction:transaction,releaseDigest:preview.authenticatedPayloadDigest)
-                .authenticate(fd:fd,secret:capability,peer:proof,readyTimeoutMilliseconds:300_000,beforeReady:{ host in
+                .authenticate(fd:fd,secret:capability,peer:proof,readyTimeoutMilliseconds:UpdateTiming.preparationMilliseconds(preview.manifest.assetSize),beforeReady:{ host in
                     try proof.requireLiveConnection(fd)
                     let candidate=try HelperReleasePreparation.stage(anchor:anchor,authorization:raw.authorization,
                         manifestEnvelope:raw.manifest,asset:raw.asset,installed:installed,current:configuration.hostPolicy,

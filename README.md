@@ -203,7 +203,7 @@ The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 
 
 ## Known limitations
 
-- Automatic installation works for apps the current user can write to. A universal app that the user runs with Rosetta on an Apple silicon Mac is not updated automatically.
+- Automatic installation works for apps the current user can write to. The unit tests also passed under Rosetta, but no signed app has updated itself there yet.
 - Apps signed with rights that weaken code signing, such as JIT compilation or disabled library validation, are refused. Most Electron apps need these rights.
 - Copies of real 340 MB apps, one of them universal and both with frameworks, were packed, unpacked and verified on an Apple silicon Mac. No signed app like that has updated itself with Verqod yet.
 - A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be renewed regularly. `verqod status` can warn you in time.

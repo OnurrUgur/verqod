@@ -33,6 +33,7 @@ final class UpdateWindowTests: XCTestCase {
         func reportLaunch() async throws {}
         func refuseLaunch() async {}
         func quit() {}
+        var application: URL? { nil }
         func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome { .unresolved }
         func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
     }
@@ -146,6 +147,8 @@ final class UpdateWindowTests: XCTestCase {
             recovery.openWithoutUpdating()
             withExtendedLifetime(lease) {}
         }
+        let window = model()
+        await window.check(); XCTAssertEqual(window.screen, .updatesOff)
         XCTAssertEqual(opened, 0); XCTAssertEqual(recovery.message, UpdateTexts().recoveryBusy)
         await recovery.finish()
         XCTAssertTrue(recovery.isDone); XCTAssertEqual(marker.status(), .clear); XCTAssertEqual(engine.steps, ["recover"])

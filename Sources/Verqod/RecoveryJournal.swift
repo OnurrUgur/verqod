@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 /// Advisory restart state only. An unsigned on-disk journal never grants
-/// authorization, proves an install succeeded, or allows marker removal.
+/// authorization and never proves that an install succeeded.
 public enum VerqodRecoveryStatus: Equatable,Sendable {
     case absent,unfinished,committed,restoredPrior,unavailable
     public static func inspect(installedApplication:URL,transaction:UUID)->Self {

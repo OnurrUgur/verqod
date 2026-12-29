@@ -166,7 +166,7 @@ struct ProtectedAnchorCoordinator {
             guard let stored else {
                 // Keychain items of this kind stay on one Mac. A folder that
                 // came from another Mac needs setup again, like a new install.
-                return (try? store.withLock{try carriedFloor($0)}) == nil ? .unavailable:.unprovisioned
+                return .unprovisioned
             }
             _=try ProtectedAnchorSnapshot.load(stored)
             let lock=store.directory.appendingPathComponent("checkpoint.lock")
@@ -271,17 +271,20 @@ struct ProtectedAnchorCoordinator {
     /// folder the same user could run a plain first setup, so this adds no way
     /// around the protection; it only refuses more.
     func provisionAfterMigration(authorization:Data,manifest:Data,now:Int64)throws {
-        try store.withLock { dir in
+        try store.withLock(repair:true) { dir in
             guard try backend.read()==nil else{throw UpdateError.checkpointUnavailable}
-            let floor=try carriedFloor(dir)
-            let effective=max(now,floor.timeFloor)
-            guard floor.timeFloor<=now+300 else{throw UpdateError.invalidValidity}
+            let floor=try? carriedFloor(dir)
+            let effective=max(now,floor?.timeFloor ?? 0)
+            guard effective<=now+300 else{throw UpdateError.invalidValidity}
             let grant=try authority.verify(envelope:authorization,now:effective,previous:nil)
             _=try grant.verifyRelease(envelope:manifest,now:effective,checkpoint:.firstUse,policy:policy)
             let live=SignedAnchorEvidence(authorizationEnvelope:authorization,manifestEnvelope:manifest)
-            switch try AnchorReconciler.reconcile(protected:floor.bytes(),evidence:live,authority:authority,policy:policy) {
-            case .ready,.promote:break
-            case .blocked,.unprovisioned:throw UpdateError.replayedManifest
+            // Evidence that nobody signed says nothing; deleting it would do the same.
+            if let floor {
+                switch try AnchorReconciler.reconcile(protected:floor.bytes(),evidence:live,authority:authority,policy:policy) {
+                case .ready,.promote:break
+                case .blocked,.unprovisioned:throw UpdateError.replayedManifest
+                }
             }
             let verified=try AnchorReconciler.verify(evidence:live,authority:authority,policy:policy)
             let snapshot=try verified.withTimeFloor(max(verified.timeFloor,effective)).bytes()

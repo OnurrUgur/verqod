@@ -74,6 +74,10 @@ public struct VerifiedApplicationBundle: Sendable, Equatable {
     public let build: UInt64, device: UInt64, inode: UInt64
     /// `codeID` is the half this Mac runs; these are all halves.
     let sliceCodeIDs: [Processor:String]
+    /// One text for the whole app, the same whichever half looks at it.
+    var wholeCodeID: String {
+        sliceCodeIDs.count==1 ? codeID : sliceCodeIDs.map{processor,id in processor.rawValue+"="+id}.sorted().joined(separator:",")
+    }
     fileprivate init(policy:ApplicationBundlePolicy, codeID:String, sliceCodeIDs:[Processor:String], device:UInt64, inode:UInt64) {
         version=policy.version; teamID=policy.teamID; bundleID=policy.bundleID; build=policy.build
         self.codeID=codeID; self.sliceCodeIDs=sliceCodeIDs; self.device=device; self.inode=inode
