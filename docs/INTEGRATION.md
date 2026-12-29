@@ -52,11 +52,24 @@ Put the trust configuration in a `VerqodConfiguration` dictionary in the Info.pl
 | `HostEntitlements` | Dictionary with the app's exact entitlements |
 | `RootPublicKey` | String, Base64 of the 32-byte Ed25519 public key |
 | `ReleaseBase`, `AssetPrefix`, `MetadataOrigin`, `AuthorizationURL`, `ManifestURL` | String |
+| `ManualDownloadURL` | String, the page where people can download the app by hand |
 | `AssetRedirectHosts` | Array of strings |
 
 The app's Info.plist also needs `NativeUpdaterHelperCodeID`, the 40-character lowercase CDHash of the signed helper. Sign the helper first, write its CDHash, then sign the app without signing the helper again.
 
-**Build your `VerqodConfiguration` value from this signed dictionary**, read through `SecCodeCopySigningInformation`. Verqod compares the dictionaries of the old and new versions; it cannot see different values that you hard-code. [Keynod](https://github.com/OnurrUgur/keynod) shows a complete example.
+**Load your configuration with `VerqodConfiguration.sealedInRunningCode()`.** It reads this dictionary from the code signature, checks it against the running app and returns `nil` in a build without one, so a development build never updates. Verqod compares the dictionaries of the old and new versions; it cannot see different values that you hard-code.
+
+## Use the ready-made helper
+
+Name the helper app `VerqodHelper.app` with the executable `VerqodHelper`, link it with Verqod, and make this its whole `main.swift`:
+
+```swift
+import Verqod
+
+await VerqodStockHelper.main()
+```
+
+The app must share the helper's update marker. Before `start`, call `createStandardDirectory(product:)` and `begin(transaction:)` on `VerqodUpdateMarker.standard(product:)`, with the same transaction that you pass to `start`. If `start` fails or you abort while the app is still running, call `finish(transaction:)`. At launch, read `status()` and `helperActivity()` before you open your data, and let `startupMode` decide: a leftover marker means that an update was not finished.
 
 Always pass `metadataOrigin`. Without it, Verqod accepts the older layout in which metadata and archives share a host.
 
