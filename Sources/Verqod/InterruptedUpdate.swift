@@ -46,7 +46,10 @@ struct InterruptedUpdate {
             case .found(let found): record = found
             case .unreadable: return .unresolved
             }
-            guard let record, record.isUnconfirmed(running) else {
+            // Without a journal, for example because the app was moved, only the
+            // version that started the update is certainly not a new, unproved one.
+            let unproved = record.map { $0.isUnconfirmed(running) } ?? marker.startedBy(transaction).map { $0 != running } ?? false
+            guard unproved else {
                 guard (try? marker.finishRecovery(claim)) == true else { return .unresolved }
                 return .finished(record?.candidate.codeDigest == running ? .finishedUpdate : .keptPreviousVersion)
             }
@@ -54,7 +57,7 @@ struct InterruptedUpdate {
             if alreadyHealthy { return confirmation.finish() ? .finished(.finishedUpdate) : .unresolved }
             // One try. A version that crashes while it proves itself must not
             // lock the user out, and neither may one that already failed.
-            guard record.phase != .rollbackIntent, marker.recordFirstTry(claim) else { return .unresolved }
+            guard record?.phase != .rollbackIntent, marker.recordFirstTry(claim) else { return .unresolved }
             return .needsConfirmation(confirmation)
         case .unavailable:
             // A marker that was cut short was written before anything else happened.
@@ -64,7 +67,8 @@ struct InterruptedUpdate {
             return .finished(.keptPreviousVersion)
         }
     }
-    private func runningDigest() -> String? { runningCodeID().map { sha256Hex(Data($0.utf8)) } }
+    private func runningDigest() -> String? { runningCodeID().map(Self.digest) }
+    static func digest(_ codeID: String) -> String { sha256Hex(Data(codeID.utf8)) }
 
     /// The running process and the app on disk, both checked against the compiled policy.
     static func verifiedCodeID(policy: ApplicationBundlePolicy) -> String? {

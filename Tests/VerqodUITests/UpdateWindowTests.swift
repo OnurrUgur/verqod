@@ -34,6 +34,7 @@ final class UpdateWindowTests: XCTestCase {
         func refuseLaunch() async {}
         func quit() {}
         var application: URL? { nil }
+        func runningCodeDigest() -> String? { nil }
         func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome { .unresolved }
         func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
     }

@@ -107,7 +107,7 @@ enum LocalUpdateSocket {
             }
         }
         func accept(timeoutMilliseconds:Int,whileWaiting:(()throws->Void)?=nil)throws->Int32 {
-            let until=try LocalUpdateSocket.deadline(timeoutMilliseconds,maximum:150_000)
+            let until=try LocalUpdateSocket.deadline(timeoutMilliseconds,maximum:UpdateTiming.longestMilliseconds)
             while true {
                 if let whileWaiting {
                     try whileWaiting()

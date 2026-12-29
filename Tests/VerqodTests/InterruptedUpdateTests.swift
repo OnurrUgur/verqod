@@ -101,6 +101,20 @@ final class InterruptedUpdateTests: XCTestCase {
         assertUnresolved(open(new), "it failed before")
         assertFinished(open(new, alreadyHealthy: true), .finishedUpdate, "but works now")
     }
+    func testWithoutAJournalOnlyTheVersionThatStartedTheUpdateIsTrusted() throws {
+        func begin() throws {
+            if marker.status() != .clear { XCTAssertTrue(try marker.finish(transaction: transaction)) }
+            XCTAssertTrue(try marker.begin(transaction: transaction, application: app, codeDigest: InterruptedUpdate.digest(old)))
+        }
+        try begin()
+        assertFinished(open(old), .keptPreviousVersion, "the version that started it")
+        try begin()
+        do {
+            guard case .needsConfirmation(let confirmation) = open(new) else { return XCTFail("the app was moved away from its journal") }
+            XCTAssertTrue(confirmation.finish())
+        }
+        XCTAssertEqual(marker.status(), .clear)
+    }
     func testDoubtLeavesTheDecisionToTheUser() throws {
         try interrupt(at: .swapped)
         assertUnresolved(open(nil), "the running app can't be verified")
@@ -223,6 +237,7 @@ final class InterruptedUpdateTests: XCTestCase {
             func refuseLaunch() async {}
             func quit() {}
             var application: URL? { nil }
+            func runningCodeDigest() -> String? { nil }
             func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome { resolve(marker, alreadyHealthy) }
             func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
         }
@@ -253,9 +268,17 @@ final class InterruptedUpdateTests: XCTestCase {
         XCTAssertFalse(ready); XCTAssertEqual(current.phase, .recovery); XCTAssertNil(current.gate.admit())
         XCTAssertEqual(updater(running: new).launch(arguments: ["app"]), .recovery)
         // The helper stopped while the new version was starting normally.
-        let lease = try marker.claimHelper(transaction: transaction)
+        try? FileManager.default.removeItem(at: marker.directory.appendingPathComponent("verqod-update.tried"))
+        var lease: VerqodUpdateMarker.Lease! = try marker.claimHelper(transaction: transaction)
         current = updater(running: new)
         XCTAssertEqual(current.launch(arguments: ["app", "--verqod-ready-socket", "/tmp/x"]), .confirming)
-        withExtendedLifetime(lease) {}
+        // It holds its lock for another moment after it gave up.
+        final class Ending: @unchecked Sendable { var lease: VerqodUpdateMarker.Lease?; init(_ lease: VerqodUpdateMarker.Lease) { self.lease = lease } }
+        let ending = Ending(lease)
+        lease = nil
+        Task.detached { try? await Task.sleep(nanoseconds: 700_000_000); ending.lease = nil }
+        ready = await current.confirmLaunch(healthy: true)
+        XCTAssertTrue(ready); XCTAssertEqual(current.repair, .finishedUpdate); XCTAssertNotNil(current.gate.admit())
+        XCTAssertEqual(marker.status(), .clear)
     }
 }

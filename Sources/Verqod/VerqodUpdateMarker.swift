@@ -158,8 +158,9 @@ public struct VerqodUpdateMarker: Sendable {
 
     /// Serialize against a process holding a shared launch permit. Never replace
     /// a pending marker (including malformed or tampered markers).
-    /// `application` is the copy that will be replaced.
-    public func begin(transaction: UUID, application: URL? = nil) throws -> Bool {
+    public func begin(transaction: UUID) throws -> Bool { try begin(transaction: transaction, application: nil) }
+    /// `application` is the copy that will be replaced, `codeDigest` its code.
+    func begin(transaction: UUID, application: URL?, codeDigest: String = "") throws -> Bool {
         let dir = openDirectory()
         guard dir >= 0 else { throw Failure() }
         defer { close(dir) }
@@ -167,7 +168,7 @@ public struct VerqodUpdateMarker: Sendable {
         let lease = try lock(dir, how: LOCK_EX, waitMilliseconds: 5_000)
         defer { withExtendedLifetime(lease) {} }
         guard readStatus(dir) == .clear else { return false }
-        if let application { try noteTarget(application, transaction: transaction, in: dir) }
+        if let application { try noteTarget(application, codeDigest: codeDigest, transaction: transaction, in: dir) }
         let fd = openat(dir, Self.marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -349,17 +350,16 @@ public struct VerqodUpdateMarker: Sendable {
     }
     /// Notes which copy of the app is about to be updated, because another copy
     /// must not judge this one's update. The caller holds the lock.
-    private func noteTarget(_ application:URL,transaction:UUID,in dir:Int32)throws {
+    private func noteTarget(_ application:URL,codeDigest:String,transaction:UUID,in dir:Int32)throws {
         guard unlinkat(dir,Self.target,0)==0 || errno==ENOENT else{throw Failure()}
         let fd=openat(dir,Self.target,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0o600)
         guard fd>=0 else{throw Failure()}
         defer{close(fd)}
-        let text=Data((transaction.uuidString+"\n"+application.path).utf8)
+        let text=Data((transaction.uuidString+"\n"+codeDigest+"\n"+application.path).utf8)
         guard text.withUnsafeBytes({Darwin.write(fd,$0.baseAddress!,$0.count)})==text.count,fsync(fd)==0 else{throw Failure()}
     }
-    /// The path of the other copy that an unfinished update belongs to, or nil
-    /// when it is this copy's, when that copy is gone, or when nothing says so.
-    func otherCopy(than application:URL,transaction:UUID?)->String? {
+    private struct Note { let transaction: UUID, path: String, codeDigest: String }
+    private func readNote()->Note? {
         let dir=openDirectory()
         guard dir>=0 else{return nil}
         defer{close(dir)}
@@ -368,9 +368,22 @@ public struct VerqodUpdateMarker: Sendable {
         defer{close(fd)}
         var buffer=[UInt8](repeating:0,count:4096)
         let count=buffer.withUnsafeMutableBytes{Darwin.read(fd,$0.baseAddress!,$0.count)}
-        guard regularFile(fd),count>37,count<buffer.count,buffer[36]==0x0A,
-              let id=UUID(uuidString:String(decoding:buffer.prefix(36),as:UTF8.self)),transaction==nil || id==transaction else{return nil}
-        let path=String(decoding:buffer[37..<count],as:UTF8.self)
+        guard regularFile(fd),count>0,count<buffer.count else{return nil}
+        // Transaction, code digest, then the path, which may hold any character.
+        let parts=buffer[..<count].split(separator:0x0A,maxSplits:2,omittingEmptySubsequences:false).map{String(decoding:$0,as:UTF8.self)}
+        guard parts.count==3,let id=UUID(uuidString:parts[0]),parts[1].isEmpty || isHexDigest(parts[1]),!parts[2].isEmpty else{return nil}
+        return Note(transaction:id,path:parts[2],codeDigest:parts[1])
+    }
+    /// The digest of the version that started this update, if it was noted.
+    func startedBy(_ transaction:UUID)->String? {
+        guard let note=readNote(),note.transaction==transaction,!note.codeDigest.isEmpty else{return nil}
+        return note.codeDigest
+    }
+    /// The path of the other copy that an unfinished update belongs to, or nil
+    /// when it is this copy's, when that copy is gone, or when nothing says so.
+    func otherCopy(than application:URL,transaction:UUID?)->String? {
+        guard let note=readNote(),transaction==nil || note.transaction==transaction else{return nil}
+        let path=note.path
         guard path != application.path else{return nil}
         var noted=stat(),own=stat()
         if stat(path,&noted)==0 {
