@@ -91,7 +91,26 @@ func checkForUpdates(configuration: VerqodConfiguration) async throws {
 }
 ```
 
-Adding the package is only the first step. A working updater also needs a separately signed helper app inside your app, your own signing keys and a hosted metadata feed. The [integration guide](docs/INTEGRATION.md) covers each part.
+Adding the package is only the first step. A working updater also needs a separately signed helper app inside your app, your own signing keys and a hosted metadata feed. The `verqod` tool below makes these, and the [integration guide](docs/INTEGRATION.md) explains each part.
+
+### Set up your app
+
+The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. Then write down your choices:
+
+```sh
+swift run -c release verqod init --team ABCDE12345 --app-id com.example.MyApp \
+  --root-public-key <printed by keygen> --metadata https://updates.example.com/myapp/ \
+  --releases https://github.com/me/myapp/releases/download/ --download-page https://example.com/myapp
+```
+
+`verqod seal` puts the helper and the configuration into a copy of your built app and signs both with your Developer ID certificate:
+
+```sh
+swift run -c release verqod seal build/MyApp.app --plan verqod.json --identity "Developer ID Application" \
+  --helper-profile Helper.provisionprofile --output signed
+```
+
+You need one thing from Apple's developer website: a Developer ID provisioning profile for the helper's identifier, which `init` prints. In the app itself, use `VerqodUpdater`; the [sample app](Examples/SampleApp) shows every step in one file.
 
 ### Check your app
 

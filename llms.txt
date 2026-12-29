@@ -14,6 +14,7 @@ Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and no
 
 ## Tools
 
+- `swift run verqod init | seal`: writes the setup plan, then adds the helper and sealed configuration to a built app and signs both
 - `swift run verqod doctor <App.app>`: offline, read-only check of what an app still needs before Verqod can update it
 - `swift run verqod pack <App.app> --output <folder>`: writes and verifies the update archive of a signed app; signs nothing
 - `swift run verqod keygen | authorize | sign`: creates the keys and signs the update feed offline
@@ -21,3 +22,4 @@ Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and no
 ## Example
 
 - [VerifierDemo](https://github.com/OnurrUgur/verqod/tree/main/Examples/VerifierDemo): offline verification of a signed toy release
+- [SampleApp](https://github.com/OnurrUgur/verqod/tree/main/Examples/SampleApp): a small complete app that updates itself
