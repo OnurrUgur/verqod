@@ -1,0 +1,37 @@
+name: Swift CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run unit and protocol tests (no secrets)
+        run: swift test
+      - name: Build Release
+        run: swift build -c release
+      - name: Run independent synthetic consumer
+        run: swift run --package-path Examples/VerifierDemo
+      - name: Reject third-party Swift package dependencies
+        run: |
+          swift package dump-package | python3 -c 'import json,sys; p=json.load(sys.stdin); sys.exit(0 if p["dependencies"] == [] else 1)'
+  secrets:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: brew install gitleaks
+      - name: Scan the history for secrets
+        run: gitleaks git . --no-banner --redact

@@ -1,0 +1,17 @@
+# Verqod
+
+> Verqod is an open-source (MIT) Swift package for secure, rootless, user-approved in-app updates of macOS apps distributed outside the Mac App Store. It has no third-party dependencies. It is a developer preview (0.x) and is not ready for production updates.
+
+Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and not a hosted service. For production updates today, Sparkle is the established choice.
+
+## Documentation
+
+- [README](https://github.com/OnurrUgur/verqod/blob/main/README.md): overview, quick start, comparison with Sparkle, test status, FAQ
+- [Integration guide](https://github.com/OnurrUgur/verqod/blob/main/docs/INTEGRATION.md): host app, signed helper, metadata feed, recovery
+- [AI coding agents](https://github.com/OnurrUgur/verqod/blob/main/docs/AI-INTEGRATION.md): integration prompt
+- [Security policy](https://github.com/OnurrUgur/verqod/blob/main/SECURITY.md): threat model and known limitations
+- [Changelog](https://github.com/OnurrUgur/verqod/blob/main/CHANGELOG.md)
+
+## Example
+
+- [VerifierDemo](https://github.com/OnurrUgur/verqod/tree/main/Examples/VerifierDemo): offline verification of a signed toy release

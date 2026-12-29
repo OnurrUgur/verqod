@@ -1,0 +1,257 @@
+import XCTest
+import Foundation
+import CryptoKit
+import AppleArchive
+import System
+import Darwin
+@testable import Verqod
+
+final class ArchiveFixtureTests: XCTestCase {
+    private struct Entry {
+        let path: String; let type: ArchiveHeader.EntryType; let mode: UInt64; let data: Data?; let extra: Bool
+        init(_ path: String, _ type: ArchiveHeader.EntryType, mode: UInt64 = 0o755, data: Data? = nil, extra: Bool = false) {
+            self.path = path; self.type = type; self.mode = mode; self.data = data; self.extra = extra
+        }
+    }
+    private let root = "Fixture.app"
+    private func fixture(_ entries: [Entry]) throws -> Data {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("aar-fixture-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]); defer { try? fm.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("fixture.aar")
+        guard let byte = ArchiveByteStream.fileStream(path: FilePath(url.path), mode: .writeOnly, options: [.create, .exclusiveCreate], permissions: FilePermissions(rawValue: 0o600)),
+              let encoder = ArchiveStream.encodeStream(writingTo: byte, threadCount: 1) else { throw ArchiveError.ioError }
+        for e in entries {
+            let h = ArchiveHeader()
+            h.append(.string(key: ArchiveHeader.FieldKey("PAT"), value: e.path))
+            h.append(.uint(key: ArchiveHeader.FieldKey("TYP"), value: UInt64(e.type.rawValue)))
+            h.append(.uint(key: ArchiveHeader.FieldKey("MOD"), value: e.mode))
+            if e.extra { h.append(.uint(key: ArchiveHeader.FieldKey("UID"), value: 0)) }
+            if let data = e.data { h.append(.blob(key: ArchiveHeader.FieldKey("DAT"), size: UInt64(data.count))) }
+            try encoder.writeHeader(h)
+            if let data = e.data, !data.isEmpty { try data.withUnsafeBytes { try encoder.writeBlob(key: ArchiveHeader.FieldKey("DAT"), from: $0) } }
+        }
+        try encoder.close(); try byte.close(); return try Data(contentsOf: url)
+    }
+    private func signed(_ bytes: Data) throws -> (UpdatePolicy, Data) {
+        let key = Curve25519.Signing.PrivateKey()
+        let policy = try UpdatePolicy(product: "test.example.fixture", channel: "stable", officialBuild: true,
+           publicKey: key.publicKey.rawRepresentation, installedVersion: "0.5.0", installedBuild: 5, runningOS: "14.4.0",
+           releaseBase: "https://fixture.example/releases/", assetPrefix: "Fixture-", assetExtension: "aar", minimumSequence: 1, checkpoint: .firstUse)
+        let m = ReleaseManifest(product: "test.example.fixture", channel: "stable", version: "0.6.0", build: 6, sequence: 10,
+            issuedAt: 1_799_999_900, expiresAt: 1_800_000_900, minimumOS: "14.0.0", assetURL: "https://fixture.example/releases/v0.6.0/Fixture-0.6.0.aar", assetSize: UInt64(bytes.count), sha256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+        let payload = try m.canonicalBytes()
+        let envelope = SignedEnvelope(keyID: policy.keyID, payload: payload, signature: try key.signature(for: ReleaseManifest.signingBytes(payload)))
+        return (policy, try envelope.canonicalBytes())
+    }
+    private func checked(_ bytes: Data) throws -> CheckedArchive {
+        let (policy, envelope) = try signed(bytes)
+        guard case .available(let release) = try policy.verify(envelope: envelope, now: 1_800_000_000) else { throw UpdateError.invalidManifest }
+        return try ArchiveIntegrity.verify(bytes, for: release, now: 1_800_000_000)
+    }
+    private func decode(_ entries: [Entry], limits: ArchiveLimits = .fixture) throws -> ValidatedArchive {
+        try AARFixtureReader.read(checked: checked(fixture(entries)), root: root, limits: limits, now: 1_800_000_000)
+    }
+    private var basic: [Entry] { [Entry(root, .directory), Entry(root + "/Contents", .directory), Entry(root + "/Contents/fixture.txt", .regularFile, mode: 0o644, data: Data("hello".utf8))] }
+    func testSameVolumeStageRejectsModifiedOrExtraArchiveContents() throws {
+        let fm=FileManager.default
+        let parent=fm.temporaryDirectory.appendingPathComponent("same-volume-stage-" + UUID().uuidString)
+        try fm.createDirectory(at:parent,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer {try? fm.removeItem(at:parent)}
+        let canonical=parent.resolvingSymlinksInPath()
+        let installed=canonical.appendingPathComponent("Current.app")
+        try fm.createDirectory(at:installed,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        let archive=try decode(basic)
+        let stage=try FixtureStage.createSameVolume(from:archive,installed:installed)
+        XCTAssertEqual(stage.root.deletingLastPathComponent().standardizedFileURL.path,canonical.standardizedFileURL.path)
+        try stage.verifyExactContents(archive)
+        let file=stage.appendingPathComponent("Contents/fixture.txt")
+        try Data("wrong".utf8).write(to:file)
+        XCTAssertThrowsError(try stage.verifyExactContents(archive))
+        try Data("hello".utf8).write(to:file)
+        try stage.verifyExactContents(archive)
+        let added=stage.appendingPathComponent("Contents/extra.txt")
+        try Data([1]).write(to:added)
+        XCTAssertThrowsError(try stage.verifyExactContents(archive))
+        try fm.removeItem(at:added)
+        try fm.removeItem(at:file)
+        try fm.createSymbolicLink(at:file,withDestinationURL:installed)
+        XCTAssertThrowsError(try stage.verifyExactContents(archive))
+    }
+    func testRetainedTerminalBundleRenameRequiresExactIdentityAndDoesNotDelete() throws {
+        let fm=FileManager.default
+        let parent=fm.temporaryDirectory.appendingPathComponent("terminal-stage-"+UUID().uuidString).resolvingSymlinksInPath()
+        try fm.createDirectory(at:parent,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer{try? fm.removeItem(at:parent)}
+        let app=parent.appendingPathComponent("Current.app")
+        try fm.createDirectory(at:app,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        let stage=try FixtureStage.createSameVolume(from:decode(basic),installed:app)
+        let original=try stage.verifiedAppURL()
+        var node=stat();XCTAssertEqual(lstat(original.path,&node),0)
+        XCTAssertThrowsError(try stage.retireRetainedBundle(expectedDevice:UInt64(node.st_dev),expectedInode:UInt64(node.st_ino)+1))
+        XCTAssertTrue(fm.fileExists(atPath:original.path))
+        let retired=try stage.retireRetainedBundle(expectedDevice:UInt64(node.st_dev),expectedInode:UInt64(node.st_ino))
+        XCTAssertNotEqual(retired.pathExtension,"app")
+        XCTAssertFalse(fm.fileExists(atPath:original.path))
+        XCTAssertEqual(try Data(contentsOf:retired.appendingPathComponent("Contents/fixture.txt")),Data("hello".utf8))
+    }
+
+    func testNativeAARRoundTripAndPrivateStage() throws {
+        let decoded = try decode(basic)
+        XCTAssertEqual(decoded.entries.count, 3)
+        let stage = try FixtureStage.create(from: decoded)
+        defer { try? FileManager.default.removeItem(at: stage.root) }
+        XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("Contents/fixture.txt")), Data("hello".utf8))
+        let attrs = try FileManager.default.attributesOfItem(atPath: stage.root.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+    }
+    func testRejectsPathTraversalAbsoluteAndWrongRoot() throws {
+        for path in ["../outside", "/tmp/outside", root + "/Contents/../../outside", root + "-evil/Contents/file", root + "/Contents//file", root + "/Contents/./file", root + "/Contents/\\evil", root + "/Contents/evil%2ffile"] {
+            XCTAssertThrowsError(try decode(basic + [Entry(path, .regularFile, mode: 0o644, data: Data([1]))]), path)
+        }
+    }
+    func testRejectsCaseCollisionDuplicatesAndMissingParent() throws {
+        for path in [root + "/Contents/fixture.txt", root + "/Contents/FIXTURE.TXT", root + "/Missing/file", root + "/contents/other"] {
+            XCTAssertThrowsError(try decode(basic + [Entry(path, .regularFile, mode: 0o644, data: Data([1]))]), path)
+        }
+    }
+    func testRejectsUnknownMetadataAndUnsafeMode() throws {
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/suid", .regularFile, mode: 0o4755, data: Data([1]))]))
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/uid", .regularFile, mode: 0o644, data: Data([1]), extra: true)]))
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/fifo", .fifo, mode: 0o644)]))
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/link", .link, mode: 0o755)]))
+    }
+    func testRejectsEntryAndTotalSizeCaps() throws {
+        XCTAssertThrowsError(try decode(basic, limits: ArchiveLimits(maximumEntries: 2, maximumFileBytes: 10, maximumTotalBytes: 10)))
+        XCTAssertThrowsError(try decode(basic, limits: ArchiveLimits(maximumEntries: 10, maximumFileBytes: 4, maximumTotalBytes: 10)))
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/more", .regularFile, mode: 0o644, data: Data("world".utf8))], limits: ArchiveLimits(maximumEntries: 10, maximumFileBytes: 10, maximumTotalBytes: 9)))
+    }
+
+    func testProductionArchiveSupportsAValid17MiBBinaryWithin64MiBCap() throws {
+        let data=Data(repeating:0x53,count:17*1024*1024)
+        let entries=[Entry(root,.directory),Entry(root+"/binary",.regularFile,mode:0o755,data:data)]
+        let bytes=try fixture(entries)
+        let result=try AARFixtureReader.read(checked:checked(bytes),root:root,limits:.production,now:1_800_000_000)
+        XCTAssertEqual(result.entries.last?.data?.count,data.count)
+        XCTAssertEqual(ArchiveLimits.production.maximumTotalBytes,64*1024*1024)
+        XCTAssertEqual(ArchiveLimits.production.maximumFileBytes,ArchiveLimits.production.maximumTotalBytes)
+    }
+
+    func testSignedTrailingGarbageIsRejected() throws {
+        let bytes = try fixture(basic)
+        let extended = bytes + Data([0xFE, 0xED, 0xFA, 0xCE, 0x01, 0x02, 0x03, 0x04])
+        XCTAssertThrowsError(try AARFixtureReader.read(checked: checked(extended), root: root, limits: .fixture, now: 1_800_000_000))
+    }
+    func testTruncatedArchiveDoesNotDecodeAsValid() throws {
+        let bytes = try fixture(basic)
+        XCTAssertThrowsError(try AARFixtureReader.read(checked: checked(Data(bytes.dropLast(3))), root: root, limits: .fixture, now: 1_800_000_000)) { XCTAssertEqual($0 as? FixtureArchiveError, .invalidFormat) }
+    }
+
+
+    func testEmptyFileAndNonASCIIPath() throws {
+        let result = try decode(basic + [Entry(root + "/Contents/empty", .regularFile, mode: 0o644, data: Data())])
+        XCTAssertEqual(result.entries.last?.data, Data())
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/\u{212A}elvin", .regularFile, mode: 0o644, data: Data([1]))]))
+    }
+    func testAdHocSignedBundleRemainsValidAfterNativeAARStaging() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("signed-aar-fixture-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]); defer { try? fm.removeItem(at: folder) }
+        let app = folder.appendingPathComponent(root), contents = app.appendingPathComponent("Contents"), macOS = contents.appendingPathComponent("MacOS")
+        try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
+        let executable = macOS.appendingPathComponent("Fixture")
+        try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let identity = "test.example.fixture"
+        let info: [String: Any] = ["CFBundleIdentifier":identity,"CFBundleExecutable":"Fixture","CFBundlePackageType":"APPL","CFBundleVersion":"1","CFBundleShortVersionString":"0.1.0"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+        let signing = Process(); signing.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        signing.arguments = ["--force", "--sign", "-", "--identifier", identity, app.path]
+        signing.standardOutput = FileHandle.nullDevice; signing.standardError = FileHandle.nullDevice
+        try signing.run(); signing.waitUntilExit(); XCTAssertEqual(signing.terminationStatus, 0)
+        let requirement = "identifier \"\(identity)\""
+        XCTAssertTrue(BundleSignatureProbe.checkStrictIntegrity(at: app, requirement: requirement))
+        var entries = [Entry(root, .directory)]
+        let subpaths = try fm.subpathsOfDirectory(atPath: app.path).sorted()
+        for path in subpaths {
+            let url = app.appendingPathComponent(path)
+            let attr = try fm.attributesOfItem(atPath: url.path)
+            if attr[.type] as? FileAttributeType == .typeDirectory { entries.append(Entry(root + "/" + path, .directory)) }
+            else {
+                guard attr[.type] as? FileAttributeType == .typeRegular else { return XCTFail("Synthetic bundle contains unsupported file type") }
+                let perm = (attr[.posixPermissions] as? NSNumber)?.uint64Value ?? 0
+                entries.append(Entry(root + "/" + path, .regularFile, mode: (perm & 0o111) != 0 ? 0o755 : 0o644, data: try Data(contentsOf: url)))
+            }
+        }
+        let decoded = try decode(entries)
+        let stage = try FixtureStage.create(from: decoded); defer { try? fm.removeItem(at: stage.root) }
+        XCTAssertTrue(BundleSignatureProbe.checkStrictIntegrity(at: stage.root.appendingPathComponent(root), requirement: requirement))
+        // This is an ad hoc fixture only, not Developer ID / Gatekeeper / notarization proof.
+    }
+
+
+    func testInjectedStageFailureRemovesOnlyCreatedFixtureEntries() throws {
+        let decoded = try decode(basic)
+        var created: URL?
+        XCTAssertThrowsError(try FixtureStage.create(from: decoded, failAfterEntries: 2, onFixtureCreated: { created = $0 }))
+        let url = try XCTUnwrap(created)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+    func testStageIdentityChangeIsRejected() throws {
+        let stage = try FixtureStage.create(from: decode(basic))
+        let fm = FileManager.default
+        let old = stage.root.deletingLastPathComponent().appendingPathComponent("saved-fixture-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: stage.root); try? fm.removeItem(at: old) }
+        XCTAssertEqual(try stage.verifiedAppURL().lastPathComponent, root)
+        try fm.moveItem(at: stage.root, to: old)
+        try fm.createSymbolicLink(at: stage.root, withDestinationURL: old)
+        XCTAssertThrowsError(try stage.verifiedAppURL())
+    }
+    func testSignedManifestThroughBoundedTransportToPrivateStage() async throws {
+        let archive = try fixture(basic)
+        let (policy, envelope) = try signed(archive)
+        PipelineProtocol.set(manifest: envelope, archive: archive)
+        let spec = try DownloadSpec(endpoint: "https://fixture.example/manifest", maximumBytes: 96 * 1024, expectedBytes: nil, redirectHosts: [])
+        let result = try await NativeTransport.fetchVerifiedManifest(spec: spec, policy: policy, clock: { 1_800_000_000 }, protocolClasses: [PipelineProtocol.self])
+        guard case .available(let release) = result else { return XCTFail("Expected new signed release") }
+        let checked = try await NativeTransport.fetchCheckedArchive(for: release, redirectHosts: [], clock: { 1_800_000_000 }, protocolClasses: [PipelineProtocol.self])
+        let decoded = try AARFixtureReader.read(checked: checked, root: root, now: 1_800_000_000)
+        let stage = try FixtureStage.create(from: decoded)
+        defer { try? FileManager.default.removeItem(at: stage.root) }
+        XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("Contents/fixture.txt")), Data("hello".utf8))
+    }
+    func testTamperedDownloadCannotReachArchiveParser() async throws {
+        let archive = try fixture(basic)
+        let (policy, envelope) = try signed(archive)
+        var tampered = archive; tampered[tampered.startIndex] ^= 1
+        PipelineProtocol.set(manifest: envelope, archive: tampered)
+        guard case .available(let release) = try policy.verify(envelope: envelope, now: 1_800_000_000) else { return XCTFail("Expected release") }
+        do { _ = try await NativeTransport.fetchCheckedArchive(for: release, redirectHosts: [], clock: { 1_800_000_000 }, protocolClasses: [PipelineProtocol.self]); XCTFail("Tampered archive accepted") }
+        catch { XCTAssertEqual(error as? UpdateError, .archiveMismatch) }
+    }
+}
+
+private final class PipelineProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var manifest = Data(), archive = Data()
+    static func set(manifest: Data, archive: Data) { lock.lock(); defer { lock.unlock() }; self.manifest = manifest; self.archive = archive }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.scheme == "https", url.host == "fixture.example" else { client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL)); return }
+        Self.lock.lock()
+        let data: Data?
+        switch url.path {
+        case "/manifest": data = Self.manifest
+        case "/releases/v0.6.0/Fixture-0.6.0.aar": data = Self.archive
+        default: data = nil
+        }
+        Self.lock.unlock()
+        guard let data else { client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist)); return }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(data.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

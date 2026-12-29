@@ -1,0 +1,192 @@
+# Verqod: a rootless, dependency-free macOS auto-update library for Swift apps
+
+[![Swift CI](https://github.com/OnurrUgur/verqod/actions/workflows/ci.yml/badge.svg)](https://github.com/OnurrUgur/verqod/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
+![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-orange)
+
+**Verqod is an open-source Swift package that adds secure, user-approved in-app updates to macOS apps distributed outside the Mac App Store.** It verifies signed release metadata, the downloaded archive, and Apple code signing and notarization, then replaces and restarts the app without asking for an administrator password. It has no third-party package dependencies, no background daemon and no telemetry.
+
+> **Status: developer preview (0.x).** The source is public for review, experiments and contributions. The API can change, and no app ships automatic updates with Verqod yet. Do not use it for production updates. See [what has been tested](#what-has-been-tested) and [known limitations](#known-limitations).
+
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Add it to your app](#add-verqod-to-your-app) · [Verqod or Sparkle?](#verqod-or-sparkle) · [FAQ](#frequently-asked-questions) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+
+## What Verqod does
+
+- **Signed release authorization.** An offline Ed25519 root key authorizes a separate online release key for a limited range of releases. A release needs a valid signed manifest; a version number alone is never trusted.
+- **Rollback and replay protection.** A protected checkpoint in the macOS Data Protection Keychain records the newest accepted release. Older or replayed metadata is refused.
+- **Apple platform checks.** The Team ID, bundle identifier, exact entitlements, code signature and notarization of the new app are verified before it is installed.
+- **No administrator rights.** Verqod updates apps the current user can already replace. Anything else falls back to your signed manual download instead of asking for elevated privileges.
+- **Clean shutdown.** `UpdateAdmissionGate` stops new sensitive work and waits for running work to finish before the app restarts.
+- **Health check and rollback.** The new version must prove it started correctly. When the failure is certain, the previous version is restored. When the outcome is unclear, Verqod stops and asks for recovery instead of guessing.
+- **Small and auditable.** Pure Swift on Apple system frameworks, with an empty `dependencies` list that CI enforces.
+
+## Who it is for
+
+Verqod is for developers of native macOS apps in Swift (SwiftUI or AppKit) who distribute with a Developer ID, outside the Mac App Store, and want a small update path they can read and audit. It was written for [Keynod](https://github.com/OnurrUgur/keynod), an open-source secrets vault for macOS, where an updater must never widen access to user secrets. Verqod does not depend on Keynod.
+
+## Requirements
+
+| | |
+|---|---|
+| macOS | 14 Sonoma or later |
+| Swift | 5.9 or later |
+| Distribution | Developer ID signed and notarized app, outside the Mac App Store |
+| Architecture | Automatic installation supports single-architecture ("thin") apps only; universal apps need the manual path |
+| Dependencies | None beyond Apple system frameworks |
+
+## Quick start
+
+Try the verifier offline. You need no Apple certificate, and nothing is installed:
+
+```sh
+git clone https://github.com/OnurrUgur/verqod.git
+cd verqod
+swift run --package-path Examples/VerifierDemo
+```
+
+Expected output:
+
+```text
+Verified signed sample release 0.2.0, 15 harmless bytes.
+Admission gate waited for active work and safely reopened.
+```
+
+The demo signs a toy manifest with a temporary key, verifies a harmless payload, and shows the admission gate waiting for active work. Run the tests with `swift test`.
+
+## Add Verqod to your app
+
+In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/OnurrUgur/verqod.git` and select an exact version. With Swift Package Manager:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.0")
+],
+targets: [
+    .executableTarget(
+        name: "MyApp",
+        dependencies: [.product(name: "Verqod", package: "verqod")]
+    )
+]
+```
+
+Pin an exact version while Verqod is a preview, because 0.x releases may break the API.
+
+A check from the host app looks like this:
+
+```swift
+import Verqod
+
+func checkForUpdates(configuration: VerqodConfiguration) async throws {
+    let client = VerqodHostClient(configuration: configuration)
+    switch try await client.check() {
+    case .available(let offer):
+        print("Version \(offer.version) is available (\(offer.downloadBytes) bytes)")
+        // Ask the user first, then: prepare → drain the gate → start → normal exit.
+    case .upToDate, .noInstallableUpdate:
+        print("No newer version to install")
+    case .requiresNewerOS(let minimum):
+        print("The update needs macOS \(minimum)")
+    }
+}
+```
+
+Adding the package is only the first step. A working updater also needs a separately signed helper app inside your app, your own signing keys and a hosted metadata feed. The [integration guide](docs/INTEGRATION.md) covers each part.
+
+### Use it with an AI coding agent
+
+Verqod is a Swift library, not an MCP server. Claude Code, Codex, Cursor and similar agents can work with it from a local checkout: give them the [ready-made integration prompt](docs/AI-INTEGRATION.md). [llms.txt](llms.txt) is a short index of the documentation for AI tools.
+
+## How it works
+
+1. **Check.** The app downloads two small signed files over HTTPS: the root authorization and the release manifest. It verifies both against the root public key compiled into the app.
+2. **Ask.** The user decides whether to install. Nothing is installed silently.
+3. **Download and verify.** The archive must match the exact size and SHA-256 in the manifest.
+4. **Drain.** The app stops accepting new sensitive work and finishes what is running.
+5. **Hand over.** A one-shot, separately signed helper and the app authenticate each other. The helper verifies the new app's signature, entitlements, notarization and nested helper before the old app exits.
+6. **Swap and restart.** The helper exchanges the two apps atomically and launches the new one.
+7. **Confirm or restore.** The new version proves it is healthy and the update is committed. If it reports a failed start, the previous version is restored.
+
+## Verqod or Sparkle?
+
+[Sparkle](https://sparkle-project.org/) is the established update framework for macOS, and it is the right choice for most apps today: it is mature, widely used and ready for production. Verqod is a young project with a narrower goal.
+
+| | Verqod | Sparkle |
+|---|---|---|
+| Maturity | Developer preview | Production, widely used |
+| Language and scope | Swift package for one constrained update path | Full framework with UI, for Cocoa, SwiftUI, Qt and others |
+| Update interface | You build it; Verqod provides the engine | Included, customizable |
+| Apps that need administrator rights | Not supported by design; manual download instead | See the Sparkle documentation |
+
+Consider Verqod if you want to study, test or help shape a small rootless updater. Choose Sparkle if you need to ship updates now. Verqod makes no claim to be more secure than Sparkle.
+
+## What has been tested
+
+| Area | Result |
+|---|---|
+| Unit and protocol tests | Run on every pull request, without secrets |
+| Signed and notarized test apps | On 29 December 2026, a failed update restored the previous version and a good update was committed, on one Apple silicon Mac |
+| Keynod integration | On 29 December 2026, an isolated, signed and notarized test build of Keynod updated itself and kept its synthetic vault entry unchanged |
+| Real HTTPS update feed | **Not tested yet** |
+| Intel Macs, automatic installation | **Not tested yet** |
+| Production app | **None yet** |
+
+The signed tests ran by hand on a pre-release revision. Version 0.1.0 also changes how a new release may raise its security floors; unit tests cover that change, but the signed tests have not been repeated since. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+
+## Known limitations
+
+- Automatic installation works for single-architecture apps the current user can write to.
+- A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be re-signed regularly.
+- An update interrupted at the wrong moment can need explicit recovery with a signed copy of the app. Verqod never resets its protected state on its own.
+- The helper's provisioning profile is checked against the current date at run time, so an expired profile or signing certificate blocks updates until the user installs a new version manually.
+- Hosting the feed, managing keys and showing the update window are your app's job.
+
+More detail is in the [security policy](SECURITY.md) and the [integration guide](docs/INTEGRATION.md).
+
+## Frequently asked questions
+
+### How do I add auto-update to a macOS app outside the Mac App Store?
+
+You need signed release metadata, a verified download, and a safe way to replace the running app. Sparkle provides this for production today. Verqod provides the verification and replacement engine as a Swift package and is currently a preview.
+
+### Does Verqod need an administrator password or a background daemon?
+
+No. The helper runs once per update as the current user and then exits. If the app is in a location the user cannot write to, Verqod reports that and points to your manual download.
+
+### Does Verqod work with SwiftUI and AppKit?
+
+Yes. It has no user interface of its own, so you call it from either one.
+
+### Can I host updates on GitHub Releases?
+
+You can host the app archive there. The two small signed metadata files need a stable HTTPS address that does not redirect, on a separate host.
+
+### Does Verqod support Mac App Store, iOS, Windows or Linux apps?
+
+No. The App Store updates its own apps, and Verqod relies on macOS code signing, notarization and Keychain features.
+
+### Does it collect any data?
+
+No. Verqod contacts only the update addresses you compile into your app and contains no analytics.
+
+### Is Verqod ready for production?
+
+No. Follow the [changelog](CHANGELOG.md) and [releases](https://github.com/OnurrUgur/verqod/releases) for progress.
+
+## Documentation
+
+- [Integration guide](docs/INTEGRATION.md): host, helper, signing, feed and recovery
+- [Working with AI coding agents](docs/AI-INTEGRATION.md)
+- [Security policy and threat model](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+
+## Contributing
+
+Issues and pull requests are welcome. Fork the repository, make your change on a branch and open a pull request; `main` accepts changes only through pull requests that pass CI. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Please report vulnerabilities privately through [GitHub Security Advisories](https://github.com/OnurrUgur/verqod/security/advisories/new), not in a public issue.
+
+## License
+
+[MIT](LICENSE)

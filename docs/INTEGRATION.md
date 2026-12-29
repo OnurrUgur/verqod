@@ -1,0 +1,56 @@
+# Integrate Verqod into a macOS Swift app (preview)
+
+Verqod is a native Swift package for explicit, rootless macOS application updates. It is not a hosted update service, an MCP server, an application installer you can deploy unchanged, or a replacement for Apple signing and notarization.
+
+## Run the working offline consumer
+
+Use a checkout with macOS 14 or later and Swift 5.9 or later, without any real credentials or signing identity:
+
+```sh
+swift test
+swift build -c release
+swift run --package-path Examples/VerifierDemo
+```
+
+The [independent consumer example](../Examples/VerifierDemo) is a real Swift package importing the local `Verqod` library. It generates an ephemeral demonstration signing key, signs a toy manifest, verifies harmless bytes, and exercises an admission gate. It does not access a network feed, install an application or use a real vault. Expected output includes "Verified signed sample release 0.2.0" and "Admission gate waited for active work and safely reopened."
+
+With your own Swift package, pin an exact version:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.0")
+],
+targets: [
+    .executableTarget(
+        name: "MySample",
+        dependencies: [.product(name: "Verqod", package: "verqod")]
+    )
+]
+```
+
+In Xcode, use **File → Add Package Dependencies**, enter `https://github.com/OnurrUgur/verqod.git`, choose an exact version and add the Verqod product to your target. See [Apple's guide](https://developer.apple.com/documentation/xcode/adding-package-dependencies-to-your-app/). Commit `Package.resolved`; do not follow a branch. To work on Verqod itself, use a local checkout with `.package(path: "../verqod")`.
+
+## A real host integration is more than a package import
+
+1. Define the immutable signed host policy (team, bundle identifier, version/build, executable and exact entitlement set) and the release authority's root public key. Compile an explicit stable HTTPS metadata origin for the exact authorization/manifest paths without redirects, separate from immutable release asset origin and manual download URL. Set bounded release bytes and SHA-256. The signed manifest expires in at most 30 days and root grant at most 90 days: reissue same immutable release with a higher sequence and new validity within the grant; rotate root-authorized grants only via higher epochs/new ranges. Do not place forever-valid metadata beside immutable binary assets or change same-version bytes. Use signed authorization and signed manifests; never trust values from a network response to configure roots.
+2. Package and sign the distinct nested helper under the same Developer ID but its own verified identifier/provisioning profile and dedicated Data Protection Keychain group. Seal its final executable CDHash in the signed outer host. Keep application secrets and signing private keys separate.
+3. Use a `VerqodHostClient` to check and prepare an offer independently of UI. A user must explicitly choose **Install & Restart**. Retain the manual signed install path for unauthorized, unsupported, non-writable or recovery-needed layouts.
+4. Adopt an `UpdateAdmissionGate` across your own work queues, IPC and sensitive operations. Stop admitting new work only when the user chooses installation; finish active requests, persist valid app state, and complete authenticated handoff before normal exit. Do not claim success from an alert or downloaded bytes.
+5. At candidate startup, prove real application health, not merely process existence, before reporting readiness; use the protected transaction/recovery state. Never silently reset a missing checkpoint or retry an ambiguous installation. Preserve protected recovery evidence; a future signed thin recovery artifact must match the actual installed build and verified current metadata, unlike an ordinary manual universal DMG.
+6. Test a freshly built/signed dummy app from a clean checkout, including denial, profile mismatch, unsupported architecture, crash recovery, healthy restart and safe rollback. The first automatic path is for a supported native thin architecture; the Keynod integration plans arm64 first and retains its manual universal DMG.
+
+The library is a preview. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
+
+## Raise security floors safely
+
+`MinimumEpoch`, `MinimumSequence` and `MinimumLaunchableBuild` are compiled into each release. A new release may keep or raise them; Verqod refuses a release that lowers one, or whose launchable floor is above its own build. The root key, origins and helper identity must stay the same. Before raising the epoch or sequence floor, publish an authorization that already meets it. Raising `MinimumLaunchableBuild` prevents rollback to older builds, so do it only when those builds must not run again.
+
+## Preserve historical authorization across feed rotation
+
+Archive each original root-signed authorization envelope and release-signed manifest envelope exactly as published, separate from the mutable stable pair. For example, a producer could retain `history/<product>/<channel>/epoch/<epoch>/authorization-<authorization-payload-sha256>.json` and `history/<product>/<channel>/epoch/<epoch>/manifest-<sequence>-<manifest-payload-sha256>.json` in an immutable public-evidence archive (not private key storage). Use SHA-256 of the canonical signed payload, record envelope hashes in the authenticated ledger, and retain the originals for clients that may have interrupted first-use setup. Do not point the current feed back at a stale grant or reset local checkpoints.
+
+The explicit `resumeProvisioning` operation accepts exact historical authenticated evidence and independently matches the existing protected anchor; it is not ordinary fresh provisioning. The default `fetchCheckpointEvidence(for: .resumeProvisioning)` fetches only the configured current authorization URL. If that grant has rotated, this exact-resume operation rejects the mismatch; an independently reviewed host-specific historical retrieval/import could supply the original signed authorization bytes via the explicit helper operation, but the current Keynod UI does not offer that import. The separate explicitly authenticated `repairEvidence` operation supports a current valid authorization/manifest where the protected checkpoint permits it: a coordinator regression verifies that missing disk evidence with an intact previously advanced protected checkpoint can advance to the higher epoch/sequence while rejecting older replay. This is not first-time provisioning, nor signed integrated host/helper recovery proof. A real producer must test and document its supported interrupted-setup and repair workflow before production bootstrap. Never manually replace `Anchor/checkpoint.json` or the helper-only protected keychain state to resume setup.
+
+## API documentation
+
+Choose the Verqod scheme in Xcode and use **Product → Build Documentation**.
