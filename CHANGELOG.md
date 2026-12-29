@@ -10,7 +10,10 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - Apps may be as large as 2 GiB with 20,000 items, up from 64 MiB and 1,024. The download, the helper and the tools read archives from disk in pieces instead of keeping them in memory.
 - `VerqodHostClient.prepare` can report download progress.
 - File names may use other languages and characters such as `@`, `+` and brackets. Refused are `/ : \ %`, invisible characters, and two names that a Mac disk treats as the same.
-- Installed apps with Verqod 0.2 or older refuse such releases. See the [upgrade guide](docs/UPGRADING.md).
+- `VerqodUpdater` clears up an interrupted update at the next launch. The user is asked only when a new version could not prove that it works, or when something can't be verified. `repair` says what happened.
+- `VerqodUpdater` deletes the previous app and other leftovers of finished updates.
+- Update protection can be set up again on a new Mac after Migration Assistant. It never accepts a feed older than the one the old Mac had seen.
+- Installed apps with Verqod 0.2 or older refuse universal apps, frameworks, more programs, larger apps and the new file names. See the [upgrade guide](docs/UPGRADING.md).
 
 ## [0.2.0] - 2026-12-29
 

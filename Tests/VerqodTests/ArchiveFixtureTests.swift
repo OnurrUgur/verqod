@@ -63,7 +63,7 @@ final class ArchiveFixtureTests: XCTestCase {
         let installed=canonical.appendingPathComponent("Current.app")
         try fm.createDirectory(at:installed,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         let archive=try decode(basic)
-        let stage=try FixtureStage.createSameVolume(from:archive,installed:installed)
+        let stage=try FixtureStage.createSameVolume(from:archive,installed:installed,product:"test.example")
         XCTAssertEqual(stage.root.deletingLastPathComponent().standardizedFileURL.path,canonical.standardizedFileURL.path)
         try stage.verifyExactContents(archive)
         let file=stage.appendingPathComponent("Contents/fixture.txt")
@@ -86,7 +86,7 @@ final class ArchiveFixtureTests: XCTestCase {
         defer{try? fm.removeItem(at:parent)}
         let app=parent.appendingPathComponent("Current.app")
         try fm.createDirectory(at:app,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-        let stage=try FixtureStage.createSameVolume(from:decode(basic),installed:app)
+        let stage=try FixtureStage.createSameVolume(from:decode(basic),installed:app,product:"test.example")
         let original=try stage.verifiedAppURL()
         var node=stat();XCTAssertEqual(lstat(original.path,&node),0)
         XCTAssertThrowsError(try stage.retireRetainedBundle(expectedDevice:UInt64(node.st_dev),expectedInode:UInt64(node.st_ino)+1))

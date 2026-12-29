@@ -35,6 +35,11 @@ public final class VerqodUpdater: ObservableObject {
         case outcomeUnknown
     }
 
+    /// How an update that was interrupted, for example by a power cut, ended.
+    public enum Repair: Equatable, Sendable { case keptPreviousVersion, finishedUpdate }
+
+    /// Set at launch when an interrupted update was cleared up. Tell the user in one sentence.
+    @Published public private(set) var repair: Repair?
     @Published public private(set) var phase = Phase.idle
     @Published public private(set) var problem: Problem?
     /// Ask it before each piece of work that a restart must not interrupt.
@@ -49,6 +54,8 @@ public final class VerqodUpdater: ObservableObject {
     private var handoff: (any UpdaterHandoff)?
     private var hostAccess: VerqodUpdateMarker.Lease?
     private var launched: Launch?
+    private var confirmation: InterruptedUpdate.Confirmation?
+    private var cleanup: Task<Void, Never>?
 
     /// Returns nil in a build without a sealed configuration: such a build has no updater.
     public static func sealed(gate: UpdateAdmissionGate = UpdateAdmissionGate()) throws -> VerqodUpdater? {
@@ -74,11 +81,27 @@ public final class VerqodUpdater: ObservableObject {
         case .normal: result = .normal
         case .blocked: result = .mustQuit
         case .candidate: result = sealForLaunch() ? .confirming : .mustQuit
-        case .recovery: result = sealForLaunch() ? .recovery : .mustQuit
+        case .recovery: result = sealForLaunch() ? resolveInterruption() : .mustQuit
         }
         if result == .recovery { phase = .recovery }
         launched = result
+        if result == .normal, repair == nil { cleanup = engine.removeLeftovers(marker) }
         return result
+    }
+
+    /// Most interrupted updates need nobody: the app that runs now is complete.
+    private func resolveInterruption() -> Launch {
+        switch engine.resolveInterruption(marker, alreadyHealthy: false) {
+        case .finished(let repair):
+            guard let ticket = launchTicket, gate.cancel(ticket) else { return .recovery }
+            launchTicket = nil
+            self.repair = repair
+            return .normal
+        case .needsConfirmation(let confirmation):
+            self.confirmation = confirmation
+            return .confirming
+        case .unresolved: return .recovery
+        }
     }
 
     private func sealForLaunch() -> Bool {
@@ -92,8 +115,14 @@ public final class VerqodUpdater: ObservableObject {
     /// Returns true when the update is complete and the app may start as usual.
     /// Returns false when the outcome is unclear; show recovery then. With
     /// `healthy: false` the app quits, and the helper restores the old version.
+    /// If the helper is gone because the update was interrupted, it returns false.
     public func confirmLaunch(healthy: Bool) async -> Bool {
         guard launched == .confirming, let ticket = launchTicket else { return false }
+        if let confirmation {
+            self.confirmation = nil
+            guard healthy, confirmation.finish() else { launched = .recovery; enterRecovery(); return false }
+            return reopen(ticket, .finishedUpdate)
+        }
         guard healthy, (try? await engine.checkpointStatus()) == .ready else {
             await engine.refuseLaunch()
             return false
@@ -101,9 +130,7 @@ public final class VerqodUpdater: ObservableObject {
         if (try? await engine.reportLaunch()) != nil {
             for _ in 0..<300 {
                 if marker.status() == .clear {
-                    guard gate.cancel(ticket) else { break }
-                    launchTicket = nil
-                    launched = .normal
+                    guard reopen(ticket, nil) else { break }
                     return true
                 }
                 // The helper may have finished between the two looks.
@@ -111,9 +138,18 @@ public final class VerqodUpdater: ObservableObject {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
+        // The helper stopped, but this version has just shown that it works.
+        if case .finished(let repair) = engine.resolveInterruption(marker, alreadyHealthy: true), reopen(ticket, repair) { return true }
         launched = .recovery
         enterRecovery()
         return false
+    }
+    private func reopen(_ ticket: UpdateAdmissionGate.Drain, _ repair: Repair?) -> Bool {
+        guard gate.cancel(ticket) else { return false }
+        launchTicket = nil
+        launched = .normal
+        self.repair = repair
+        return true
     }
 
     // MARK: Looking for updates
@@ -162,6 +198,7 @@ public final class VerqodUpdater: ObservableObject {
     }
 
     private func runInstallation(_ offer: VerqodUpdateOffer, save: @MainActor () async -> Bool) async throws {
+        await cleanup?.value // it holds the lock that the helper needs
         if let reason = engine.manualReason() { throw report(.manualDownloadNeeded(reason: reason)) }
         switch await protectionStatus() {
         case .ready: break
@@ -309,6 +346,9 @@ protocol UpdaterEngine: Sendable {
     func reportLaunch() async throws
     func refuseLaunch() async
     @MainActor func quit()
+    func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome
+    /// Deletes the copies that earlier updates of this app left behind.
+    func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>?
 }
 
 private struct LiveEngine: UpdaterEngine {
@@ -342,6 +382,18 @@ private struct LiveEngine: UpdaterEngine {
         exit(1)
     }
     @MainActor func quit() { NSApplication.shared.terminate(nil) }
+    func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome {
+        let policy = client.configuration.hostPolicy
+        return InterruptedUpdate(marker: marker, application: Bundle.main.bundleURL.standardizedFileURL) { InterruptedUpdate.verifiedCodeID(policy: policy) }
+            .resolve(alreadyHealthy: alreadyHealthy)
+    }
+    func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? {
+        let policy = client.configuration.hostPolicy, application = Bundle.main.bundleURL.standardizedFileURL
+        return Task.detached(priority: .utility) {
+            guard UpdateLeftovers.exist(besides: application), let id = InterruptedUpdate.verifiedCodeID(policy: policy) else { return }
+            UpdateLeftovers.remove(besides: application, product: policy.bundleID, runningCodeID: id, marker: marker)
+        }
+    }
 }
 
 extension VerqodHostClient {

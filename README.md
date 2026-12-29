@@ -199,9 +199,9 @@ The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 
 - Copies of real 340 MB apps, one of them universal and both with frameworks, were packed, unpacked and verified on an Apple silicon Mac. No signed app like that has updated itself with Verqod yet.
 - A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be re-signed regularly.
 - Archives can hold up to 20,000 entries and 2 GiB. They are not compressed, so users download the full size of the app. An update needs free space for about four copies of the app while it runs. Symbolic links are accepted only inside a framework, such as `Versions/Current`, and only to something in the folder that holds the link or below it. `Contents/MacOS` may hold more programs, signed by the same team, but no scripts.
-- Each update keeps the previous app in a hidden folder next to the new one, and Verqod does not delete it.
-- Update protection does not move to a new Mac with Migration Assistant; automatic updates stay off there for now.
-- An update interrupted at the wrong moment can need explicit recovery with a signed copy of the app. Verqod never resets its protected state on its own.
+- Each update keeps the previous app in a hidden folder next to the new one. `VerqodUpdater` deletes it the second time the new version starts normally.
+- Update protection has to be set up again on a new Mac. After Migration Assistant, the setup accepts only a feed at least as new as the one the old Mac had seen.
+- After an interrupted update, for example by a power cut, the app checks at the next launch what was left behind and usually clears it up without asking. If a new version stops before it could prove that it works, the user has to decide. This has unit tests; it has not been tried with a real power cut.
 - The helper's provisioning profile is checked against the current date at run time, so an expired profile or signing certificate blocks updates until the user installs a new version manually.
 - Hosting the feed, keeping the keys safe and showing the update window are your job. The sample app has a simple window to copy.
 
