@@ -22,6 +22,8 @@ jobs:
         run: swift build -c release
       - name: Run independent synthetic consumer
         run: swift run --package-path Examples/VerifierDemo
+      - name: Build the sample app
+        run: Examples/SampleApp/make-app.sh test.example.sample 1.0.0 1 "$RUNNER_TEMP"
       - name: Run doctor on an app that can't update (must report problems)
         run: |
           code=0

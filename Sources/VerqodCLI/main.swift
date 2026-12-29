@@ -4,6 +4,12 @@ import Verqod
 let usage = """
 verqod: tools for apps that update with Verqod
 
+  verqod init --team <team id> --app-id <bundle id> --root-public-key <base64>
+              --metadata <https folder> --releases <https folder>
+              --download-page <https page> [--output verqod.json]
+  verqod seal <App.app> --plan verqod.json --identity <certificate name>
+              --helper-profile <file> --output <folder>
+              [--entitlements <file>] [--keychain <file>] [--helper <program>]
   verqod doctor <App.app>
   verqod pack <App.app> --output <folder>
   verqod keygen --output <file>
@@ -11,8 +17,13 @@ verqod: tools for apps that update with Verqod
                    --release-public-key <base64> --feed <folder> [--days 90]
   verqod sign <archive.aar> --release-key <file> --feed <folder> [--days 30]
 
-Every command works offline, uploads nothing and accepts --json.
+Nothing is uploaded. Every command accepts --json. Only seal uses the network, when
+codesign asks Apple for a timestamp.
 
+init       writes verqod.json, the choices you make once. It holds no secret.
+seal       puts the ready-made helper and the configuration into a copy of
+           your built app, signs both with your Developer ID certificate and
+           runs doctor. Notarize and staple the result.
 doctor     says what is missing before Verqod can update the app. It changes
            nothing. Checks it could not make are listed as "not checked".
 pack       writes the update archive of a signed app, after unpacking it to a
@@ -92,6 +103,29 @@ do {
         let report = IntegrationDiagnostics.inspect(app: onlyArgument())
         show(report)
         exit(report.hasFailure ? 1 : 0)
+    case "init":
+        let appID = required("--app-id"), output = option("--output") ?? "verqod.json"
+        let plan = SealingPlan(teamID: required("--team"), bundleID: appID, rootPublicKey: required("--root-public-key"),
+                               metadataBase: required("--metadata"), releaseBase: required("--releases"),
+                               assetPrefix: (appID.split(separator: ".").last.map(String.init) ?? "App") + "-", manualDownloadURL: required("--download-page"))
+        guard arguments.isEmpty else { stop(usage) }
+        try plan.write(to: file(output))
+        if json { printJSON(plan) } else {
+            print("""
+            Wrote \(output).
+
+            In your Apple developer account, register the identifier \(plan.helperIdentifier) and create a
+            Developer ID provisioning profile for it. verqod seal needs that file.
+            """)
+        }
+    case "seal":
+        let plan = try SealingPlan.read(file(required("--plan"))), output = file(required("--output"))
+        let signing = AppSealer.Signing(identity: required("--identity"), keychain: option("--keychain"),
+                                        helperProfile: file(required("--helper-profile")), entitlements: option("--entitlements").map(file))
+        let ownFolder = (Bundle.main.executableURL ?? file(CommandLine.arguments[0])).resolvingSymlinksInPath().deletingLastPathComponent()
+        let helper = option("--helper").map(file) ?? ownFolder.appendingPathComponent("VerqodHelper")
+        let app = onlyArgument()
+        show(try AppSealer.seal(app: app, plan: plan, helper: helper, signing: signing, output: output.appendingPathComponent(app.lastPathComponent)))
     case "pack":
         let output = required("--output")
         let update = try UpdatePackager.pack(app: onlyArgument(), into: file(output))
@@ -129,6 +163,7 @@ do {
     }
 } catch {
     if case PackagingError.doctorFoundProblems(let report) = error { show(report) }
+    if case SealingError.doctorFoundProblems(let report) = error { show(report) }
     FileHandle.standardError.write(Data("\(error)\n".utf8))
     exit(1)
 }

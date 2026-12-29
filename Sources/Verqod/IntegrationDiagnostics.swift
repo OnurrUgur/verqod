@@ -83,6 +83,11 @@ package enum IntegrationDiagnostics {
         default: return .unknown
         }
     }
+    static func architecture(of program: URL) -> Architecture {
+        guard let handle = try? FileHandle(forReadingFrom: program) else { return .unknown }
+        defer { try? handle.close() }
+        return architecture(header: [UInt8]((try? handle.read(upToCount: 32)) ?? Data()))
+    }
     static var runningArchitecture: String {
         #if arch(arm64)
         return "arm64"
@@ -176,10 +181,7 @@ private struct Run {
             add("app.executable", .fail, "Contents/MacOS must hold exactly one file, \(name). It holds: \(files.sorted().joined(separator: ", ")).",
                 fix: "Move other tools out of Contents/MacOS. Verqod can't update apps with more than one program there yet.")
         }
-        guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(name)) else { return }
-        defer { try? handle.close() }
-        let header = [UInt8]((try? handle.read(upToCount: 32)) ?? Data())
-        switch IntegrationDiagnostics.architecture(header: header) {
+        switch IntegrationDiagnostics.architecture(of: folder.appendingPathComponent(name)) {
         case .thin(let arch) where arch == IntegrationDiagnostics.runningArchitecture:
             add("app.architecture", .pass, "Built for \(arch) only.")
         case .thin(let arch):
