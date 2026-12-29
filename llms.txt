@@ -15,6 +15,7 @@ Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and no
 ## Tools
 
 - `swift run verqod doctor <App.app>`: offline, read-only check of what an app still needs before Verqod can update it
+- `swift run verqod pack <App.app> --output <folder>`: writes and verifies the update archive of a signed app; signs nothing
 
 ## Example
 

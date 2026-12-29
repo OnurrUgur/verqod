@@ -1,0 +1,39 @@
+name: Retry CI that never got a machine
+
+# GitHub cancels a job that waits 15 minutes for a free macOS machine, and the
+# commit then shows as failed although nothing ran. This starts such jobs again.
+# A job that did start is never retried, so a real failure stays a failure.
+on:
+  workflow_run:
+    workflows: [Swift CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+    steps:
+      - name: Start unstarted jobs again
+        run: |
+          set -euo pipefail
+          for try in 1 2 3 4 5 6; do
+            attempt="$(gh api "$RUN" --jq .run_attempt)"
+            bad="$(gh api "$RUN/attempts/$attempt/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]')"
+            if [ "$(jq length <<<"$bad")" = 0 ]; then echo "Every job passed."; exit 0; fi
+            if [ "$(jq '[.[] | select((.runner_id // 0) != 0 or (.steps | length) != 0)] | length' <<<"$bad")" != 0 ]; then
+              echo "A job started and did not pass. Leaving the result as it is."; exit 0
+            fi
+            echo "Try $try: no machine was available. Starting again."
+            gh api -X POST "$RUN/rerun-failed-jobs" --silent
+            sleep 30
+            until [ "$(gh api "$RUN" --jq .status)" = completed ]; do sleep 60; done
+          done
+          echo "Still no machine after six tries."

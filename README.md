@@ -103,6 +103,16 @@ swift run verqod doctor path/to/MyApp.app
 
 It works offline, changes nothing and needs no keys. Add `--json` for scripts. It ends with the update engine's own verdict on the app and its helper, and lists what it could not check, such as notarization and your live feed.
 
+### Make the update archive
+
+After you sign, notarize and staple the app, `verqod pack` writes the archive for a release:
+
+```sh
+swift run -c release verqod pack path/to/MyApp.app --output releases
+```
+
+It prints the size, SHA-256 and address that the release manifest needs. Before writing, it unpacks the archive and runs doctor on the copy. Creating keys and signing the manifest are not part of the tool yet.
+
 ### Use it with an AI coding agent
 
 Verqod is a Swift library, not an MCP server. Claude Code, Codex, Cursor and similar agents can work with it from a local checkout: give them the [ready-made integration prompt](docs/AI-INTEGRATION.md). [llms.txt](llms.txt) is a short index of the documentation for AI tools.
