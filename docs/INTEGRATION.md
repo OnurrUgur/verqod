@@ -55,7 +55,9 @@ Put the trust configuration in a `VerqodConfiguration` dictionary in the Info.pl
 | `ManualDownloadURL` | String, the page where people can download the app by hand |
 | `AssetRedirectHosts` | Array of strings |
 
-The app's Info.plist also needs `NativeUpdaterHelperCodeID`, the 40-character lowercase CDHash of the signed helper. Sign the helper first, write its CDHash, then sign the app without signing the helper again.
+The app's Info.plist also needs `NativeUpdaterHelperCodeID`, the 40-character lowercase CDHash of the signed helper. Sign the helper first, write its CDHash, then sign the app without signing the helper again. A universal helper has two hashes, so there the value is a dictionary with the keys `arm64` and `x86_64`. Build the app and the helper for the same processors. `verqod seal` does all of this.
+
+Other programs in `Contents/MacOS` need your team's signature and the hardened runtime. Verqod waits for your app to quit, not for them: stop them yourself before an update starts.
 
 **Load your configuration with `VerqodConfiguration.sealedInRunningCode()`.** It reads this dictionary from the code signature, checks it against the running app and returns `nil` in a build without one, so a development build never updates. Verqod compares the dictionaries of the old and new versions; it cannot see different values that you hard-code.
 

@@ -151,7 +151,28 @@ final class ArchiveFixtureTests: XCTestCase {
     func testEmptyFileAndNonASCIIPath() throws {
         let result = try decode(basic + [Entry(root + "/Contents/empty", .regularFile, mode: 0o644, data: Data())])
         XCTAssertEqual(result.entries.last?.data, Data())
+        // The Kelvin sign is stored as a plain K, so it is not the name it seems to be.
         XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/\u{212A}elvin", .regularFile, mode: 0o644, data: Data([1]))]))
+    }
+    func testOrdinaryNamesInAnyLanguageReachTheDiskUnchanged() throws {
+        let names = ["icon@2x.png", "a+b (1), 'c' & d!.txt", "Türkçe.txt", "日本語.strings", "e\u{301}.txt", "🎉.png", String(repeating: "x", count: 255)]
+        let archive = try decode(basic + names.map { Entry(root + "/Contents/" + $0, .regularFile, mode: 0o644, data: Data($0.utf8)) })
+        let stage = try FixtureStage.create(from: archive)
+        defer { try? FileManager.default.removeItem(at: stage.root) }
+        for name in names { XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("Contents/" + name)), Data(name.utf8), name) }
+    }
+    func testMisleadingNamesAreRefused() throws {
+        for name in ["a:b", "a%b", "a\nb", "a\u{202E}gnp.exe", "a\u{200B}b", "\u{FEFF}a", "\u{E000}", "end.", "end ", String(repeating: "x", count: 256),
+                     "e\u{301}\u{E9}"] {
+            XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/" + name, .regularFile, mode: 0o644, data: Data([1]))]), name.debugDescription)
+        }
+        // The test's archive writer would cut this name short.
+        XCTAssertFalse(AARFixtureReader.validComponent("a\u{0}b"))
+        // The same name to a Mac disk, spelled in two ways.
+        for (one, two) in [("\u{E9}", "e\u{301}"), ("\u{C9}", "e\u{301}"), ("Ü", "ü"), ("Σ", "ς")] {
+            let entries = [one, two].map { Entry(root + "/Contents/" + $0, .regularFile, mode: 0o644, data: Data([1])) }
+            XCTAssertThrowsError(try decode(basic + entries), "\(one) \(two)")
+        }
     }
     func testAdHocSignedBundleRemainsValidAfterNativeAARStaging() throws {
         let fm = FileManager.default

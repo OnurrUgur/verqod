@@ -35,6 +35,15 @@ Never lower a security floor, and keep the values listed under [Raise security f
 
 ## Versions
 
+### Unreleased
+
+From 0.2.0: a thin app changes nothing. To use what is new, publish **two releases in this order**:
+
+1. Your app in its present shape, built with the new Verqod version.
+2. The universal app, or the app with more programs or the new file names.
+
+The installed version does the updating, and one built with 0.2.0 or older refuses the second kind of release without telling the user. People who skipped the first release need a manual download, so keep offering one.
+
 ### 0.2.0
 
 From 0.1.2: no public API was removed. If you keep your own helper and update flow, change nothing. To switch to the ready-made parts:

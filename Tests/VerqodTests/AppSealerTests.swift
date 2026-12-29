@@ -74,6 +74,31 @@ final class AppSealerTests: XCTestCase {
         refused { _ in }
     }
 
+    private func compile(_ name: String, _ processors: [Processor]) throws -> URL {
+        let compiler = Process(), output = folder.appendingPathComponent(name)
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        compiler.arguments = processors.flatMap { ["-arch", $0.rawValue] } + ["-o", output.path, folder.appendingPathComponent("main.c").path]
+        try compiler.run(); compiler.waitUntilExit()
+        XCTAssertEqual(compiler.terminationStatus, 0)
+        return output
+    }
+
+    func testAUniversalAppNeedsAUniversalHelperAndPinsBothHalves() throws {
+        let both = try compile("both", [.arm64, .x86_64]), main = app.appendingPathComponent("Contents/MacOS/Demo")
+        try FileManager.default.removeItem(at: main)
+        try FileManager.default.copyItem(at: both, to: main)
+        XCTAssertThrowsError(try AppSealer.assemble(app: app, plan: plan(), helper: helper, profile: profile, entitlements: [:])) {
+            guard case SealingError.refused(let reason) = $0 else { return XCTFail("\($0)") }
+            XCTAssertTrue(reason.contains("--arch arm64 --arch x86_64"), reason)
+        }
+        let signing = AppSealer.Signing(identity: "-", keychain: nil, helperProfile: profile, entitlements: nil)
+        XCTAssertThrowsError(try AppSealer.seal(app: app, plan: plan(), helper: both, signing: signing, output: folder.appendingPathComponent("out/Demo.app"))) {
+            guard case SealingError.doctorFoundProblems(let report) = $0 else { return XCTFail("\($0)") }
+            for id in ["app.executable", "app.architecture", "helper.pin", "helper.config"] { XCTAssertEqual(report.findings.first { $0.id == id }?.status, .pass, id) }
+            XCTAssertNil(report.findings.first { $0.id == "helper.architecture" })
+        }
+    }
+
     func testAnUntrustedSignatureLeavesNoOutputAndTheInputUntouched() throws {
         let before = try info(app), output = folder.appendingPathComponent("out/Demo.app")
         let signing = AppSealer.Signing(identity: "-", keychain: nil, helperProfile: profile, entitlements: nil)

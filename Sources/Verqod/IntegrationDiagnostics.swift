@@ -66,36 +66,13 @@ package enum IntegrationDiagnostics {
     /// Reasons the update archive could not carry this file or folder name.
     static func archiveProblem(path: String) -> String? {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        if path.utf8.count > 512 || parts.count > 16 { return "the path is too long or too deep" }
+        if path.utf8.count > 512 || parts.count > AARFixtureReader.maximumDepth { return "the path is too long or too deep" }
         for part in parts where !AARFixtureReader.validComponent(part) {
-            return "the name has characters other than A-Z, a-z, 0-9, space, dot, dash and underscore, or is too long"
+            return "the name is too long, ends with a dot or space, or has a slash, colon, backslash, percent sign or invisible character"
         }
         return nil
     }
 
-    enum Architecture: Equatable { case thin(String), universal, unknown }
-    static func architecture(header: [UInt8]) -> Architecture {
-        guard header.count >= 8 else { return .unknown }
-        if [[0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf]].contains(Array(header[0..<4])) { return .universal }
-        guard Array(header[0..<4]) == [0xcf, 0xfa, 0xed, 0xfe] else { return .unknown }
-        switch Array(header[4..<8]) {
-        case [0x0c, 0, 0, 1]: return .thin("arm64")
-        case [0x07, 0, 0, 1]: return .thin("x86_64")
-        default: return .unknown
-        }
-    }
-    static func architecture(of program: URL) -> Architecture {
-        guard let handle = try? FileHandle(forReadingFrom: program) else { return .unknown }
-        defer { try? handle.close() }
-        return architecture(header: [UInt8]((try? handle.read(upToCount: 32)) ?? Data()))
-    }
-    static var runningArchitecture: String {
-        #if arch(arm64)
-        return "arm64"
-        #else
-        return "x86_64"
-        #endif
-    }
 }
 
 private struct SignedCode {
@@ -103,7 +80,6 @@ private struct SignedCode {
     let isValid: Bool
     var plist: [String: Any]? { values[kSecCodeInfoPList as String] as? [String: Any] }
     var team: String? { values[kSecCodeInfoTeamIdentifier as String] as? String }
-    var codeID: String? { (values[kSecCodeInfoUnique as String] as? Data)?.map { String(format: "%02x", $0) }.joined() }
     var hasHardenedRuntime: Bool {
         ((values[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0) & SecCodeSignatureFlags.runtime.rawValue != 0
     }
@@ -177,23 +153,27 @@ private struct Run {
     private mutating func checkExecutable(_ name: String) {
         let folder = app.appendingPathComponent("Contents/MacOS")
         let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        if files == [name] {
-            add("app.executable", .pass, "Contents/MacOS holds only \(name).")
-        } else {
-            add("app.executable", .fail, "Contents/MacOS must hold exactly one file, \(name). It holds: \(files.sorted().joined(separator: ", ")).",
-                fix: "Move other tools out of Contents/MacOS. Verqod can't update apps with more than one program there yet.")
+        let foreign = files.sorted().filter {
+            $0 != name && (try? ProgramFile.processors(of: folder.appendingPathComponent($0), kinds: [.program, .library, .plugin])) == nil
         }
-        switch IntegrationDiagnostics.architecture(of: folder.appendingPathComponent(name)) {
-        case .thin(let arch) where arch == IntegrationDiagnostics.runningArchitecture:
-            add("app.architecture", .pass, "Built for \(arch) only.")
-        case .thin(let arch):
-            add("app.architecture", .warning, "Built for \(arch), but this Mac runs \(IntegrationDiagnostics.runningArchitecture). The final engine check can't pass here.",
+        if !files.contains(name) {
+            add("app.executable", .fail, "Contents/MacOS does not hold the main program, \(name).")
+        } else if !foreign.isEmpty {
+            add("app.executable", .fail, "Contents/MacOS holds items that are not 64-bit Mac programs: \(foreign.joined(separator: ", ")).",
+                fix: "Move scripts and data to Contents/Resources.")
+        } else {
+            add("app.executable", .pass, files.count == 1 ? "Contents/MacOS holds only \(name)." : "Contents/MacOS holds \(name) and \(files.count - 1) more.")
+        }
+        guard let processors = try? ProgramFile.processors(of: folder.appendingPathComponent(name)) else {
+            add("app.architecture", .fail, "The main program is not a 64-bit Mac program for Apple silicon, Intel or both.")
+            return
+        }
+        let built = processors.map(\.rawValue).sorted().joined(separator: " and ")
+        if let running = Processor.running, !processors.contains(running) {
+            add("app.architecture", .warning, "Built for \(built), but this Mac runs \(running.rawValue). The final engine check can't pass here.",
                 fix: "Run doctor on a Mac with the same processor type.")
-        case .universal:
-            add("app.architecture", .fail, "The app is universal (Apple silicon and Intel in one file).",
-                fix: "Verqod installs single-architecture apps only for now. Ship one app per processor type, or offer a manual download.")
-        case .unknown:
-            add("app.architecture", .fail, "The main program is not a 64-bit Mac program.")
+        } else {
+            add("app.architecture", .pass, "Built for \(built).")
         }
     }
 
@@ -364,11 +344,23 @@ private struct Run {
             return
         }
         reportSignature("helper.signature", code, name: "helper")
-        if let pin = hostPlist["NativeUpdaterHelperCodeID"] as? String, pin == code.codeID {
+        func processors(_ bundle: URL, _ plist: [String: Any]?) -> Set<Processor> {
+            let program = bundle.appendingPathComponent("Contents/MacOS").appendingPathComponent(plist?["CFBundleExecutable"] as? String ?? "")
+            return (try? ProgramFile.processors(of: program)) ?? []
+        }
+        let built = processors(helper, code.plist)
+        if built.isEmpty || built != processors(app, hostPlist) {
+            add("helper.architecture", .fail, "The helper is not built for the same processors as the app.",
+                fix: "Build both for the same processors. For a universal app: swift build -c release --arch arm64 --arch x86_64")
+        }
+        let codeIDs = (try? SignedSlices.codeIDs(of: helper, processors: built)) ?? [:]
+        if HelperPin.matches(hostPlist[HelperPin.field], codeIDs: codeIDs) {
             add("helper.pin", .pass, "The app is pinned to this exact helper.")
         } else {
-            add("helper.pin", .fail, "NativeUpdaterHelperCodeID in the app's Info.plist does not match the helper.",
-                fix: "Sign the helper, write \(code.codeID ?? "its CDHash") into the app's Info.plist, then sign the app without signing the helper again.")
+            let hashes = codeIDs.map { "\($0) = \($1)" }.sorted()
+            let wanted = codeIDs.count > 1 ? "a dictionary with \(hashes.joined(separator: " and "))" : codeIDs.values.first ?? "its CDHash"
+            add("helper.pin", .fail, "\(HelperPin.field) in the app's Info.plist does not match the helper.",
+                fix: "Sign the helper, write \(wanted) into the app's Info.plist, then sign the app without signing the helper again.")
         }
         if let config {
             let same = (code.plist?["VerqodConfiguration"] as? [String: Any]).map { NSDictionary(dictionary: $0).isEqual(to: config) } ?? false

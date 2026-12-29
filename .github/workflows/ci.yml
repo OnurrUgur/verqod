@@ -24,6 +24,15 @@ jobs:
         run: swift run --package-path Examples/VerifierDemo
       - name: Build the sample app
         run: Examples/SampleApp/make-app.sh test.example.sample 1.0.0 1 "$RUNNER_TEMP"
+      - name: Build the tool, helper and sample app for both processors
+        run: |
+          swift build -c release --arch arm64 --arch x86_64
+          tools="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+          mkdir "$RUNNER_TEMP/universal"
+          app="$(Examples/SampleApp/make-app.sh test.example.sample 1.0.0 1 "$RUNNER_TEMP/universal" universal | tail -1)"
+          for program in "$tools/verqod" "$tools/VerqodHelper" "$app/Contents/MacOS/VerqodSample"; do
+            for arch in arm64 x86_64; do lipo "$program" -verify_arch "$arch"; done
+          done
       - name: Run doctor on an app that can't update (must report problems)
         run: |
           code=0

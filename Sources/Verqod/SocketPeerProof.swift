@@ -100,7 +100,7 @@ struct SocketPeerProof {
               let flags=(values[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value,
               flags & SecCodeSignatureFlags.runtime.rawValue != 0,
               let plist=values[kSecCodeInfoPList as String] as? [String:Any],
-              plist["NativeUpdaterHelperCodeID"] as? String==helperCodeID,
+              HelperPin.names(helperCodeID,in:plist[HelperPin.field]),
               plist["CFBundlePackageType"] as? String=="APPL",
               let executable=values[kSecCodeInfoMainExecutable as String] as? URL,
               plist["CFBundleExecutable"] as? String==executable.lastPathComponent,
