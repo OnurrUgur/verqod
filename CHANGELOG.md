@@ -13,6 +13,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - `VerqodUpdater` clears up an interrupted update at the next launch. The user is asked only when a new version could not prove that it works, or when something can't be verified. `repair` says what happened.
 - `VerqodUpdater` deletes the previous app and other leftovers of finished updates.
 - Update protection can be set up again on a new Mac after Migration Assistant. It never accepts a feed older than the one the old Mac had seen.
+- `verqod renew` signs the newest release again without its archive, and `verqod status` warns before the feed ends. `Examples/feed-watch.yml` runs that check every day on GitHub.
 - Installed apps with Verqod 0.2 or older refuse universal apps, frameworks, more programs, larger apps and the new file names. See the [upgrade guide](docs/UPGRADING.md).
 
 ## [0.2.0] - 2026-12-29
