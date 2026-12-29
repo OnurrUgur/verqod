@@ -149,7 +149,16 @@ swift run verqod authorize --product com.example.MyApp --root-key /Volumes/Offli
 swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key ~/keys/release --feed feed
 ```
 
-`authorize` prepares the authorization; `sign` writes both feed files. Upload `authorization.json` and `manifest.json` together. Keep the `history` folder safe: it decides the next numbers and stops a release that installed apps would refuse. Run `sign` again for the same archive before the 30 days end. Key files are not encrypted, so store them where only you can read them.
+`authorize` prepares the authorization; `sign` writes both feed files. Upload `authorization.json` and `manifest.json` together. Keep the `history` folder safe: it decides the next numbers and stops a release that installed apps would refuse. Key files are not encrypted, so store them where only you can read them.
+
+Both signatures end, so that nobody can offer an old release forever. When the manifest has ended, installed apps find no updates until you renew it:
+
+```sh
+swift run -c release verqod renew --release-key ~/keys/release --feed feed   # every few weeks, then upload both files
+swift run -c release verqod status --plan verqod.json                        # exit code 1 when something ends within 10 days
+```
+
+`status --plan` reads your published feed and needs no key. Copy [feed-watch.yml](Examples/feed-watch.yml) into your app's repository, and GitHub checks the feed every day and mails you when the job fails. `renew` can't go past the end of the authorization; for that, run `authorize` with the root key.
 
 ### Use it with an AI coding agent
 
@@ -197,7 +206,7 @@ The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 
 - Automatic installation works for apps the current user can write to. A universal app that the user runs with Rosetta on an Apple silicon Mac is not updated automatically.
 - Apps signed with rights that weaken code signing, such as JIT compilation or disabled library validation, are refused. Most Electron apps need these rights.
 - Copies of real 340 MB apps, one of them universal and both with frameworks, were packed, unpacked and verified on an Apple silicon Mac. No signed app like that has updated itself with Verqod yet.
-- A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be re-signed regularly.
+- A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be renewed regularly. `verqod status` can warn you in time.
 - Archives can hold up to 20,000 entries and 2 GiB. They are not compressed, so users download the full size of the app. An update needs free space for about four copies of the app while it runs. Symbolic links are accepted only inside a framework, such as `Versions/Current`, and only to something in the folder that holds the link or below it. `Contents/MacOS` may hold more programs, signed by the same team, but no scripts.
 - Each update keeps the previous app in a hidden folder next to the new one. `VerqodUpdater` deletes it the second time the new version starts normally.
 - Update protection has to be set up again on a new Mac. After Migration Assistant, the setup accepts only a feed at least as new as the one the old Mac had seen.
