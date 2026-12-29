@@ -45,6 +45,7 @@ public struct UpdateTexts: Sendable {
     public var finishedUpdate = "The last update was interrupted, but it is complete now. You have version %@."
 
     public var recovery = "The last update was not finished. Your data was not changed."
+    public var recoveryOtherCopy = "An update of another copy of %@ was not finished. Your data was not changed. Open that copy once, or delete it: %@"
     public var openWithoutUpdating = "Open Without Updating"
     public var verifyAndFinish = "Verify and Finish"
     public var recoveryBusy = "The update is still running. Try again in a moment."
@@ -97,6 +98,7 @@ public struct UpdateTexts: Sendable {
         t.keptPreviousVersion = "Son güncelleme yarıda kaldı. Sürümün hâlâ %@, hiçbir şey kaybolmadı."
         t.finishedUpdate = "Son güncelleme yarıda kalmıştı, şimdi tamamlandı. Sürümün %@."
         t.recovery = "Son güncelleme tamamlanmadı. Verilerin değişmedi."
+        t.recoveryOtherCopy = "%@ uygulamasının başka bir kopyasının güncellemesi tamamlanmadı. Verilerin değişmedi. O kopyayı bir kez aç veya sil: %@"
         t.openWithoutUpdating = "Güncellemeden Aç"
         t.verifyAndFinish = "Doğrula ve Tamamla"
         t.recoveryBusy = "Güncelleme hâlâ sürüyor. Birazdan yeniden dene."

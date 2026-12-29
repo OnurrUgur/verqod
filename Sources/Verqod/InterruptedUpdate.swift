@@ -37,7 +37,7 @@ struct InterruptedUpdate {
         switch marker.status() {
         case .clear: return .unresolved
         case .pending(let transaction):
-            guard !marker.belongsToAnotherCopy(than: application, transaction: transaction) else { return .unresolved }
+            guard marker.otherCopy(than: application, transaction: transaction) == nil else { return .unresolved }
             // Takes the helper's lock: from here on no update can run.
             guard let claim = try? marker.claimRecovery(transaction: transaction), let running = runningDigest() else { return .unresolved }
             let record: InstallRecord?
@@ -58,7 +58,7 @@ struct InterruptedUpdate {
             return .needsConfirmation(confirmation)
         case .unavailable:
             // A marker that was cut short was written before anything else happened.
-            guard !marker.belongsToAnotherCopy(than: application, transaction: nil), let claim = try? marker.claimMalformedRecovery(), let running = runningDigest(),
+            guard marker.otherCopy(than: application, transaction: nil) == nil, let claim = try? marker.claimMalformedRecovery(), let running = runningDigest(),
                   let records = InstallRecord.all(besides: application), !records.contains(where: { $0.isUnconfirmed(running) }),
                   (try? marker.finishMalformedRecovery(claim)) == true else { return .unresolved }
             return .finished(.keptPreviousVersion)
@@ -150,7 +150,12 @@ enum UpdateLeftovers {
             } else if name.hasPrefix(InstallRecord.prefix), let transaction = UUID(uuidString: String(name.dropFirst(InstallRecord.prefix.count))) {
                 guard isPrivateFolder(folder) else { continue }
                 // A helper that stopped at once leaves an empty journal, which names no owner.
-                if isOldEmptyJournal(folder) { try? FileManager.default.removeItem(at: folder); continue }
+                if isOldEmptyJournal(folder) {
+                    // Never more than the empty lock file and the empty folder.
+                    unlink(folder.appendingPathComponent("checkpoint.lock").path)
+                    rmdir(folder.path)
+                    continue
+                }
                 guard case .found(let record) = InstallRecord.read(besides: application, transaction: transaction),
                       record.prior.codeDigest == running || record.candidate.codeDigest == running else { continue }
                 try? FileManager.default.removeItem(at: folder)

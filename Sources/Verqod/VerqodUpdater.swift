@@ -40,6 +40,9 @@ public final class VerqodUpdater: ObservableObject {
 
     /// Set at launch when an interrupted update was cleared up. Tell the user in one sentence.
     @Published public private(set) var repair: Repair?
+    /// In recovery: the path of another copy of the app that the unfinished
+    /// update belongs to. Opening that copy once clears it up.
+    @Published public private(set) var otherCopy: String?
     @Published public private(set) var phase = Phase.idle
     @Published public private(set) var problem: Problem?
     /// The finished part of the download, from 0 to 1.
@@ -102,7 +105,13 @@ public final class VerqodUpdater: ObservableObject {
         case .needsConfirmation(let confirmation):
             self.confirmation = confirmation
             return .confirming
-        case .unresolved: return .recovery
+        case .unresolved:
+            if let application = engine.application {
+                var transaction: UUID?
+                if case .pending(let id) = marker.status() { transaction = id }
+                otherCopy = marker.otherCopy(than: application, transaction: transaction)
+            }
+            return .recovery
         }
     }
 
@@ -235,8 +244,7 @@ public final class VerqodUpdater: ObservableObject {
             guard !Task.isCancelled else { throw Problem.cancelled }
             // As late as possible: a crash before this line leaves no trace of the attempt.
             try prepareMarker()
-            if let application = engine.application { try marker.noteTarget(application, transaction: transaction) }
-            guard try marker.begin(transaction: transaction) else { throw Problem.failed } // another copy's update
+            guard try marker.begin(transaction: transaction, application: engine.application) else { throw Problem.failed } // another copy's update
         } catch {
             _ = gate.cancel(ticket)
             update.discard()
