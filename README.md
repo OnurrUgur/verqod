@@ -60,7 +60,7 @@ In Xcode, choose **File → Add Package Dependencies**, enter `https://github.co
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.1")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.2")
 ],
 targets: [
     .executableTarget(
