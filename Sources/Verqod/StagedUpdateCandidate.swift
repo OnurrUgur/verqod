@@ -26,7 +26,7 @@ struct StagedUpdateCandidate {
               else {throw UpdateError.invalidTransition}
         let prior=try NotarizedApplicationVerifier.verify(at:installed,policy:current)
         let decoded=try AARFixtureReader.read(checked:archive,root:root,limits:.production,now:now)
-        let stage=try FixtureStage.createSameVolume(from:decoded,installed:installed)
+        let stage=try FixtureStage.createSameVolume(from:decoded,installed:installed,product:current.bundleID)
         let stagedURL=try stage.verifiedAppURL()
         try stage.verifyExactContents(decoded)
         let next=try NotarizedApplicationVerifier.verify(at:stagedURL,policy:candidate)

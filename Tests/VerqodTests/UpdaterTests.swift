@@ -38,6 +38,12 @@ final class UpdaterTests: XCTestCase {
         func reportLaunch() async throws { note("healthy"); if reportFails { throw UpdateError.invalidTransition }; onReport?() }
         func refuseLaunch() async { note("refuse") }
         @MainActor func quit() { note("quit") }
+        var application: URL?, runningCodeID: String?
+        func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome {
+            guard let application else { return .unresolved }
+            return InterruptedUpdate(marker: marker, application: application) { self.runningCodeID }.resolve(alreadyHealthy: alreadyHealthy)
+        }
+        func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
     }
 
     private var folder: URL!, marker: VerqodUpdateMarker!, engine: Engine!, updater: VerqodUpdater!
