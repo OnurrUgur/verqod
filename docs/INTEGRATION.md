@@ -69,9 +69,24 @@ import Verqod
 await VerqodStockHelper.main()
 ```
 
-The app must share the helper's update marker. Before `start`, call `createStandardDirectory(product:)` and `begin(transaction:)` on `VerqodUpdateMarker.standard(product:)`, with the same transaction that you pass to `start`. If `start` fails or you abort while the app is still running, call `finish(transaction:)`. At launch, read `status()` and `helperActivity()` before you open your data, and let `startupMode` decide: a leftover marker means that an update was not finished.
+## Run updates from your app
 
-Always pass `metadataOrigin`. Without it, Verqod accepts the older layout in which metadata and archives share a host.
+`VerqodUpdater` runs the app's side, in the order the helper expects. It uses the ready-made helper's update marker for you:
+
+```swift
+let updater = try VerqodUpdater.sealed()   // nil in a development build
+
+switch updater?.launch() ?? .normal {      // first thing at launch
+case .normal: startApp()
+case .confirming:                          // this is the new version, still on trial
+    let healthy = canReadMyData()          // read only: the old version may come back
+    if await updater!.confirmLaunch(healthy: healthy) { startApp() } else { showRecovery() }
+case .recovery: showRecovery()             // offer continueWithoutFinishing() and finishRecovery()
+case .mustQuit: exit(0)                    // the app is being replaced right now
+}
+```
+
+Later, from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
 
 ## Raise security floors safely
 

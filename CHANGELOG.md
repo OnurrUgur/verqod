@@ -8,6 +8,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - `verqod pack <App.app> --output <folder>` writes the update archive, reads it back with the engine's reader and runs doctor on the unpacked copy. It never overwrites a file and signs nothing.
 - `verqod keygen`, `verqod authorize` and `verqod sign` make the keys and the signed feed, keep every signed file in `history/`, and check each result with the verifier the app uses.
 - `VerqodStockHelper` is a ready-made helper program, `VerqodConfiguration.sealedInRunningCode()` loads the sealed configuration, and `VerqodUpdateMarker` keeps an app and its helper from working against each other. The new sealed key `ManualDownloadURL` is required to use them.
+- `VerqodUpdater` runs the app's side of an update: launch checks, setup, installation, cancelling and recovery. It has no window yet; an app binds its own view to it.
 - An isolated Keynod test build updated itself over the internet, with the archive on GitHub Releases and the signed metadata on a separate HTTPS host.
 
 ## [0.1.2] - 2026-12-29
