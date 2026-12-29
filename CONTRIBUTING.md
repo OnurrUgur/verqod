@@ -39,3 +39,14 @@ Do not open a public issue. Use [private vulnerability reporting](https://github
 ## License
 
 By contributing you agree that your contribution is licensed under the project's MIT license.
+
+## Releases (maintainers)
+
+Published releases can't be changed or withdrawn. Merge the pull request that adds the version to `CHANGELOG.md`, `README.md` and `docs/INTEGRATION.md`, wait for CI on `main`, then run:
+
+```sh
+python3 scripts/release.py 1.2.3            # checks only
+python3 scripts/release.py 1.2.3 --publish
+```
+
+It refuses code that was already released, a commit without passing checks, and a version without release notes. GitHub also rejects a tag on a commit whose checks have not passed.

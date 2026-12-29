@@ -29,7 +29,7 @@ struct NestedHelperIdentity {
         return try verify(inHost:app,policy:policy,helperName:helperName,helperExecutable:helperExecutable,helperIdentifier:helperIdentifier)
     }
 
-    static func verify(inHost app:URL,policy:ApplicationBundlePolicy,helperName:String,helperExecutable:String,helperIdentifier:String,expectedConfiguration:VerqodConfiguration?=nil,requireSealedConfiguration:Bool=false)throws->Self {
+    static func verify(inHost app:URL,policy:ApplicationBundlePolicy,helperName:String,helperExecutable:String,helperIdentifier:String,expectedConfiguration:VerqodConfiguration?=nil,satisfiableFloors:(epoch:UInt64,sequence:UInt64)?=nil,requireSealedConfiguration:Bool=false)throws->Self {
         let safeName:(String)->Bool={name in
             !name.isEmpty && name.utf8.count<=128 && name != "." && name != ".." &&
             name.utf8.allSatisfy({(48...57).contains($0)||(65...90).contains($0)||(97...122).contains($0)||[45,46,95].contains($0)})
@@ -81,7 +81,7 @@ struct NestedHelperIdentity {
               helperPlist["CFBundleIdentifier"] as? String==helperIdentifier,
               helperPlist["CFBundleExecutable"] as? String==helperExecutable,
               helperPlist["CFBundlePackageType"] as? String=="APPL",
-              Self.matchesSealedConfiguration(host:plist,helper:helperPlist,policy:policy,helperIdentifier:helperIdentifier,expected:expectedConfiguration,required:requireSealedConfiguration),
+              Self.matchesSealedConfiguration(host:plist,helper:helperPlist,policy:policy,helperIdentifier:helperIdentifier,expected:expectedConfiguration,satisfiableFloors:satisfiableFloors,required:requireSealedConfiguration),
               let certificates=helperValues[kSecCodeInfoCertificates as String] as? [SecCertificate],let leaf=certificates.first,
               let main=helperValues[kSecCodeInfoMainExecutable as String] as? URL,main.standardizedFileURL.path==executable.path
             else{throw UpdateError.invalidSignature}
@@ -92,7 +92,7 @@ struct NestedHelperIdentity {
     /// agree. The currently running trusted configuration additionally pins
     /// root and transport policy across the candidate version/build change.
     static func matchesSealedConfiguration(host:[String:Any],helper:[String:Any],policy:ApplicationBundlePolicy,
-                                           helperIdentifier:String,expected:VerqodConfiguration?,required:Bool=false)->Bool {
+                                           helperIdentifier:String,expected:VerqodConfiguration?,satisfiableFloors:(epoch:UInt64,sequence:UInt64)?=nil,required:Bool=false)->Bool {
         let h=host["VerqodConfiguration"],g=helper["VerqodConfiguration"]
         // Generic integrations may compile policy into both executable
         // binaries rather than using signed plist configuration.
@@ -105,7 +105,7 @@ struct NestedHelperIdentity {
               let entitlements=h["HostEntitlements"] as? [String:Any],policy.matchesEncodedEntitlements(entitlements) else{return false}
         guard let expected else{return true}
         return h["RootPublicKey"] as? String==expected.rootPublicKey.base64EncodedString() &&
-            raisesOrKeepsFloors(h,expected:expected,candidateBuild:policy.build) &&
+            raisesOrKeepsFloors(h,expected:expected,candidateBuild:policy.build,satisfiableFloors:satisfiableFloors) &&
             h["ReleaseBase"] as? String==expected.releaseBase && h["AssetPrefix"] as? String==expected.assetPrefix &&
             h["MetadataOrigin"] as? String==expected.metadataOrigin &&
             h["AuthorizationURL"] as? String==expected.authorizationSpec.endpoint.absoluteString &&
@@ -114,11 +114,15 @@ struct NestedHelperIdentity {
     }
     /// Security floors are monotonic: a later release may raise them, never
     /// lower them. A candidate whose own build is below the launchable floor
-    /// it declares could never run, so it is refused before replacement.
-    static func raisesOrKeepsFloors(_ candidate:[String:Any],expected:VerqodConfiguration,candidateBuild:UInt64)->Bool {
+    /// it declares could never run, and one whose epoch or sequence floor the
+    /// authorization installing it does not meet would refuse its own feed.
+    /// Both are refused before replacement.
+    static func raisesOrKeepsFloors(_ candidate:[String:Any],expected:VerqodConfiguration,candidateBuild:UInt64,
+                                    satisfiableFloors:(epoch:UInt64,sequence:UInt64)?=nil)->Bool {
         guard let epoch=candidate["MinimumEpoch"] as? UInt64,
               let sequence=candidate["MinimumSequence"] as? UInt64,
               let launchable=candidate["MinimumLaunchableBuild"] as? UInt64 else{return false}
+        if let limit=satisfiableFloors,epoch>limit.epoch || sequence>limit.sequence {return false}
         return epoch>=expected.minimumEpoch && sequence>=expected.minimumSequence &&
             launchable>=expected.minimumLaunchableBuild && launchable<=candidateBuild
     }

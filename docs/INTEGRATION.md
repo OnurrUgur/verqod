@@ -18,7 +18,7 @@ With your own Swift package, pin an exact version:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.0")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.2")
 ],
 targets: [
     .executableTarget(
@@ -41,9 +41,30 @@ In Xcode, use **File → Add Package Dependencies**, enter `https://github.com/O
 
 The library is a preview. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
 
+## Seal the configuration
+
+Put the trust configuration in a `VerqodConfiguration` dictionary in the Info.plist of both the app and its helper, then sign them. The two dictionaries must be identical. Verqod refuses an update whose new version has none.
+
+| Key | Type |
+|---|---|
+| `TeamID`, `HostBundleIdentifier`, `HostExecutable`, `HostVersion`, `HelperIdentifier` | String |
+| `HostBuild`, `MinimumEpoch`, `MinimumSequence`, `MinimumLaunchableBuild` | Integer |
+| `HostEntitlements` | Dictionary with the app's exact entitlements |
+| `RootPublicKey` | String, Base64 of the 32-byte Ed25519 public key |
+| `ReleaseBase`, `AssetPrefix`, `MetadataOrigin`, `AuthorizationURL`, `ManifestURL` | String |
+| `AssetRedirectHosts` | Array of strings |
+
+The app's Info.plist also needs `NativeUpdaterHelperCodeID`, the 40-character lowercase CDHash of the signed helper. Sign the helper first, write its CDHash, then sign the app without signing the helper again.
+
+**Build your `VerqodConfiguration` value from this signed dictionary**, read through `SecCodeCopySigningInformation`. Verqod compares the dictionaries of the old and new versions; it cannot see different values that you hard-code. [Keynod](https://github.com/OnurrUgur/keynod) shows a complete example.
+
+Always pass `metadataOrigin`. Without it, Verqod accepts the older layout in which metadata and archives share a host.
+
 ## Raise security floors safely
 
-`MinimumEpoch`, `MinimumSequence` and `MinimumLaunchableBuild` are compiled into each release. A new release may keep or raise them; Verqod refuses a release that lowers one, or whose launchable floor is above its own build. The root key, origins and helper identity must stay the same. Before raising the epoch or sequence floor, publish an authorization that already meets it. Raising `MinimumLaunchableBuild` prevents rollback to older builds, so do it only when those builds must not run again.
+A new release may keep or raise `MinimumEpoch`, `MinimumSequence` and `MinimumLaunchableBuild`. Verqod refuses a release that lowers one, whose launchable floor is above its own build, or whose epoch or sequence floor the authorization installing it does not meet. The root key, origins and helper identity must stay the same.
+
+A raised floor takes effect once the release is installed. If that update fails, the previous version is still restored. Protection against installing older releases comes from the protected checkpoint, not from `MinimumLaunchableBuild`.
 
 ## Preserve historical authorization across feed rotation
 

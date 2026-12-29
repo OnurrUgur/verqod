@@ -4,6 +4,16 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-29
+
+- An update is refused when the new version has no sealed configuration, or raises its epoch or sequence floor above what the authorization installing it allows.
+- The integration guide documents the sealed configuration keys and what each security floor does.
+- The README and security policy list more limitations: archive contents, retained copies and moving to a new Mac.
+
+## [0.1.1] - 2026-12-29
+
+Published by mistake with the same code as 0.1.0. Use 0.1.2.
+
 ## [0.1.0] - 2026-12-29
 
 First public developer preview. Not for production updates.
@@ -17,5 +27,7 @@ First public developer preview. Not for production updates.
 - A new release may raise its security floors (epoch, sequence, launchable build) but never lower them.
 - Offline verifier example.
 
-[Unreleased]: https://github.com/OnurrUgur/verqod/compare/0.1.0...HEAD
+[Unreleased]: https://github.com/OnurrUgur/verqod/compare/0.1.2...HEAD
+[0.1.2]: https://github.com/OnurrUgur/verqod/compare/0.1.1...0.1.2
+[0.1.1]: https://github.com/OnurrUgur/verqod/releases/tag/0.1.1
 [0.1.0]: https://github.com/OnurrUgur/verqod/releases/tag/0.1.0
