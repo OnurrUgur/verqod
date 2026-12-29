@@ -31,7 +31,7 @@ final class FeedSignerTests: XCTestCase {
     }
     @discardableResult
     private func sign(_ text: String = "one", _ app: FeedSigner.SealedApp? = nil, key: URL? = nil, days: Int = 30, now: Date? = nil) throws -> FeedSigner.Signed {
-        try FeedSigner.sign(bytes: Data(text.utf8), app: app ?? self.app(), releaseKey: key ?? releaseKey, days: days, feed: feed, now: now ?? start)
+        try FeedSigner.sign(file: .copy(of: Data(text.utf8)), app: app ?? self.app(), releaseKey: key ?? releaseKey, days: days, feed: feed, now: now ?? start)
     }
     /// What an installed app decides about the two current files.
     private func check(installed: String, _ build: UInt64, now: Date) throws -> UpdateAvailability {
@@ -175,7 +175,7 @@ final class FeedSignerTests: XCTestCase {
     func testActualSignedArchiveIsReadAndAForeignFeedRefused() throws {
         guard let path = ProcessInfo.processInfo.environment["VERQOD_TEST_DOCTOR_APP"] else { throw XCTSkip("No signed app configured") }
         let update = try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder, ownLoader: true)
-        let sealed = try FeedSigner.sealedApp(in: Data(contentsOf: folder.appendingPathComponent(update.file)))
+        let sealed = try FeedSigner.sealedApp(in: .copy(of: folder.appendingPathComponent(update.file), maximum: Int(update.size)))
         XCTAssertEqual(sealed.version, update.version); XCTAssertEqual(sealed.build, update.build)
         _ = try FeedSigner.authorize(product: sealed.product, rootKey: rootKey, releasePublicKey: releasePublic, days: 1, feed: feed)
         XCTAssertThrowsError(try FeedSigner.sign(archive: folder.appendingPathComponent(update.file), releaseKey: releaseKey, days: 1, feed: feed))

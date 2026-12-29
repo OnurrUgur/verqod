@@ -55,7 +55,7 @@ final class StagedCandidateTests: XCTestCase {
         let bytes=try m.canonicalBytes()
         let envelope=try SignedEnvelope(keyID:policy.keyID,payload:bytes,signature:key.signature(for:ReleaseManifest.signingBytes(bytes))).canonicalBytes()
         guard case .available(let release)=try policy.verify(envelope:envelope,now:now) else{return XCTFail("missing release")}
-        let checked=try ArchiveIntegrity.verify(payload,for:release,now:now)
+        let checked=try ArchiveIntegrity.verify(.copy(of:payload),for:release,now:now)
         let current=try ApplicationBundlePolicy(teamID:team,bundleID:id,version:"0.1.0",build:1,executable:exec,entitlements:[:])
         let candidate=try ApplicationBundlePolicy(teamID:team,bundleID:id,version:"0.2.0",build:2,executable:exec,entitlements:[:])
         let staged:StagedUpdateCandidate
@@ -84,11 +84,11 @@ final class StagedCandidateTests: XCTestCase {
             try anchor.provision(authorization:authorization,now:now)
             var tampered=payload;tampered[0]^=1
             XCTAssertThrowsError(try HelperReleasePreparation.stage(anchor:anchor,authorization:authorization,
-                manifestEnvelope:envelope,asset:tampered,installed:installed,current:current,now:now))
+                manifestEnvelope:envelope,asset:.copy(of:tampered),installed:installed,current:current,now:now))
             XCTAssertThrowsError(try HelperReleasePreparation.stage(anchor:anchor,authorization:authorization,
-                manifestEnvelope:envelope+Data([0]),asset:payload,installed:installed,current:current,now:now))
+                manifestEnvelope:envelope+Data([0]),asset:.copy(of:payload),installed:installed,current:current,now:now))
             staged=try HelperReleasePreparation.stage(anchor:anchor,authorization:authorization,
-                manifestEnvelope:envelope,asset:payload,installed:installed,current:current,now:now)
+                manifestEnvelope:envelope,asset:.copy(of:payload),installed:installed,current:current,now:now)
             XCTAssertEqual(staged.verifiedRelease.checkpoint,release.checkpoint)
             try anchor.withCurrent(staged.verifiedRelease,now:now){}
         } else {

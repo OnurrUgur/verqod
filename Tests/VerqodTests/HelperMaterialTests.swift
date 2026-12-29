@@ -8,9 +8,20 @@ final class HelperMaterialTests:XCTestCase {
         let dir=try HelperMaterial.write(authorization:grant,manifest:manifest,asset:asset,maximumAssetBytes:40)
         defer{try? FileManager.default.removeItem(at:dir)}
         let result=try HelperMaterial.read(directory:dir,maximumAssetBytes:40)
-        XCTAssertEqual(result.authorization,grant);XCTAssertEqual(result.manifest,manifest);XCTAssertEqual(result.asset,asset)
+        XCTAssertEqual(result.authorization,grant);XCTAssertEqual(result.manifest,manifest);XCTAssertEqual(try result.asset.data(maximum:32),asset)
         XCTAssertThrowsError(try HelperMaterial.read(directory:dir,maximumAssetBytes:31))
         XCTAssertThrowsError(try HelperMaterial.write(authorization:grant,manifest:manifest,asset:asset,maximumAssetBytes:31))
+    }
+    func testLaterChangesInTheFolderDoNotReachAnAssetThatWasRead() throws {
+        let large=Data((0..<3_000_000).map{UInt8(truncatingIfNeeded:$0)})
+        let dir=try HelperMaterial.write(authorization:grant,manifest:manifest,asset:large,maximumAssetBytes:large.count)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let result=try HelperMaterial.read(directory:dir,maximumAssetBytes:large.count)
+        let handle=try FileHandle(forWritingTo:dir.appendingPathComponent("asset.aar"))
+        try handle.write(contentsOf:Data(repeating:0,count:100));try handle.close()
+        XCTAssertEqual(try result.asset.data(maximum:large.count),large)
+        XCTAssertEqual(result.asset.sha256,sha256Hex(large))
+        XCTAssertThrowsError(try result.removeAfterTerminalOutcome())
     }
     func testTerminalCleanupOnlyRemovesExactPreviouslyReadMaterial() throws {
         let dir=try HelperMaterial.write(authorization:grant,manifest:manifest,asset:asset,maximumAssetBytes:40)

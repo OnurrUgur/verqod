@@ -84,7 +84,7 @@ struct VerifiedKeyAuthorization {
               m.sequence >= authorization.minimumSequence, m.sequence <= authorization.maximumSequence,
               m.issuedAt >= authorization.issuedAt, m.expiresAt <= authorization.expiresAt,
               m.expiresAt > m.issuedAt, m.expiresAt - m.issuedAt <= 30 * 86400,
-              m.build > 0, m.assetSize > 0, m.assetSize <= 128 * 1024 * 1024,
+              m.build > 0, m.assetSize > 0, m.assetSize <= UInt64(ArchiveLimits.ceiling),
               m.sha256.utf8.count == 64, m.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               (try? StableVersion(m.version)) != nil, (try? StableVersion(m.minimumOS)) != nil else { throw UpdateError.invalidManifest }
         let checkpoint = try ManifestCheckpoint(sequence: m.sequence, payloadSHA256: sha256Hex(envelope.payload),

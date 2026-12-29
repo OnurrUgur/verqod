@@ -2,7 +2,7 @@ import Foundation
 
 /// Phase-2A experiment, not exposed as a production updater API. No credentials or global session state.
 enum TransportError: Error, Equatable {
-    case invalidEndpoint, invalidResponse, sizeLimit, lengthMismatch, network, cancelled
+    case invalidEndpoint, invalidResponse, sizeLimit, lengthMismatch, network, cancelled, storage
 }
 
 struct DownloadSpec: Sendable {
@@ -15,7 +15,7 @@ struct DownloadSpec: Sendable {
         guard let components = URLComponents(string: endpoint), let url = components.url,
               components.string == endpoint, url.absoluteString == endpoint,
               Self.safeHTTPS(url, permitQuery: false),
-              maximumBytes > 0, maximumBytes <= 128 * 1024 * 1024,
+              maximumBytes > 0, maximumBytes <= ArchiveLimits.ceiling,
               expectedBytes.map({ $0 > 0 && $0 <= maximumBytes }) ?? true,
               redirectHosts.count <= 8, redirectHosts.allSatisfy(isCanonicalDNSHost) else { throw TransportError.invalidEndpoint }
         self.endpoint = url; self.maximumBytes = maximumBytes; self.expectedBytes = expectedBytes; self.redirectHosts = redirectHosts
@@ -134,7 +134,7 @@ enum NativeTransport {
         c.timeoutIntervalForRequest = 15
         // Bound total duration but permit larger signed assets on modest
         // connections (~128 KiB/s), without weakening the request idle limit.
-        c.timeoutIntervalForResource = max(60,min(600,30+Double(maximumBytes)/(128*1024)))
+        c.timeoutIntervalForResource = max(60,min(7200,30+Double(maximumBytes)/(128*1024)))
         c.tlsMinimumSupportedProtocolVersion = .TLSv12
         if let protocolClasses { c.protocolClasses = protocolClasses } // test injection only
         return c
@@ -151,16 +151,29 @@ enum NativeTransport {
         return try policy.verify(envelope: bytes, now: clock())
     }
 
-    static func fetchCheckedArchive(for release: VerifiedRelease, redirectHosts: Set<String>, clock: @Sendable () -> Int64, protocolClasses: [AnyClass]? = nil) async throws -> CheckedArchive {
+    static func fetchCheckedArchive(for release: VerifiedRelease, redirectHosts: Set<String>, clock: @Sendable () -> Int64, protocolClasses: [AnyClass]? = nil,
+                                    progress: (@Sendable (Double) -> Void)? = nil) async throws -> CheckedArchiveFile {
         guard release.isFresh(at: clock()) else { throw UpdateError.invalidValidity }
-        guard let count = Int(exactly: release.manifest.assetSize), (1...128*1024*1024).contains(count) else { throw TransportError.sizeLimit }
+        guard let count = Int(exactly: release.manifest.assetSize), (1...ArchiveLimits.ceiling).contains(count) else { throw TransportError.sizeLimit }
         let spec = try DownloadSpec(endpoint: release.manifest.assetURL, maximumBytes: count, expectedBytes: count, redirectHosts: redirectHosts)
-        let bytes = try await fetch(spec: spec, protocolClasses: protocolClasses)
-        return try ArchiveIntegrity.verify(bytes, for: release, now: clock())
+        let file: PrivateFile.Writer
+        do { file = try PrivateFile.Writer(maximum: count) } catch { throw TransportError.storage }
+        progress?(0)
+        try await fetch(spec: spec, protocolClasses: protocolClasses) { piece in
+            do { try piece.withUnsafeBytes { try file.append($0) } } catch { throw TransportError.storage }
+            progress?(Double(file.count) / Double(count))
+        }
+        return try ArchiveIntegrity.verify(file.finish(), for: release, now: clock())
+    }
+
+    static func fetch(spec: DownloadSpec, protocolClasses: [AnyClass]? = nil) async throws -> Data {
+        var data = Data()
+        try await fetch(spec: spec, protocolClasses: protocolClasses) { data.append(contentsOf: $0) }
+        return data
     }
 
     /// Bounded async byte stream. URLSession performs default TLS trust; no custom certificate overrides.
-    static func fetch(spec: DownloadSpec, protocolClasses: [AnyClass]? = nil) async throws -> Data {
+    private static func fetch(spec: DownloadSpec, protocolClasses: [AnyClass]?, _ sink: ([UInt8]) throws -> Void) async throws {
         let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
         let guardDelegate = RedirectGuard(spec: spec)
         let session = URLSession(configuration: configuration(protocolClasses: protocolClasses,maximumBytes:spec.maximumBytes), delegate: guardDelegate, delegateQueue: queue)
@@ -180,17 +193,21 @@ enum NativeTransport {
                 declared = count
             }
             let limit = min(spec.maximumBytes, spec.expectedBytes ?? spec.maximumBytes, declared ?? spec.maximumBytes)
-            var data = Data(); data.reserveCapacity(min(limit, 64 * 1024))
+            // No more than the smallest of the three limits is ever kept.
+            var piece = [UInt8](), count = 0
+            piece.reserveCapacity(min(limit, 256 * 1024))
             for try await byte in stream {
-                try Task.checkCancellation()
-                guard declared.map({ data.count < $0 }) ?? true, spec.expectedBytes.map({ data.count < $0 }) ?? true else { throw TransportError.lengthMismatch }
-                guard data.count < spec.maximumBytes else { throw TransportError.sizeLimit }
-                data.append(byte)
+                guard count < limit else { throw spec.maximumBytes == limit && spec.expectedBytes == nil && declared == nil ? TransportError.sizeLimit : TransportError.lengthMismatch }
+                piece.append(byte); count += 1
+                if piece.count == 256 * 1024 {
+                    try Task.checkCancellation()
+                    try sink(piece)
+                    piece.removeAll(keepingCapacity: true)
+                }
             }
-            guard !data.isEmpty,
-                  declared.map({ data.count == $0 }) ?? true,
-                  spec.expectedBytes.map({ data.count == $0 }) ?? true else { throw TransportError.lengthMismatch }
-            return data
+            try Task.checkCancellation()
+            guard count > 0, declared.map({ count == $0 }) ?? true, spec.expectedBytes.map({ count == $0 }) ?? true else { throw TransportError.lengthMismatch }
+            if !piece.isEmpty { try sink(piece) }
         } catch let error as TransportError { throw error }
         catch is CancellationError { throw TransportError.cancelled }
         catch { if Task.isCancelled { throw TransportError.cancelled }; throw TransportError.network } // do not expose signed CDN URLs, cookies or raw error details

@@ -27,11 +27,13 @@ final class UpdatePackagerTests: XCTestCase {
                                            "Demo.app/Contents/MacOS/Demo", "Demo.app/Contents/Resources", "Demo.app/Contents/Resources/Empty",
                                            "Demo.app/Contents/Resources/empty.txt"])
         XCTAssertEqual(items.map(\.mode), [0o755, 0o755, 0o644, 0o755, 0o755, 0o755, 0o755, 0o644])
-        let bytes = try UpdatePackager.archive(items), parsed = try UpdatePackager.readBack(bytes, root: "Demo.app")
+        let file = try UpdatePackager.archive(items, of: app), parsed = try UpdatePackager.readBack(file, root: "Demo.app")
         XCTAssertEqual(parsed.entries.map { UpdatePackager.Item(path: $0.path, content: $0.content, mode: $0.mode) }, items)
-        XCTAssertEqual(try UpdatePackager.archive(items), bytes, "The same app must give the same archive")
-        XCTAssertThrowsError(try UpdatePackager.readBack(bytes + Data([1]), root: "Demo.app"))
-        XCTAssertThrowsError(try UpdatePackager.readBack(bytes, root: "Other.app"))
+        XCTAssertEqual(try UpdatePackager.archive(items, of: app).sha256, file.sha256, "The same app must give the same archive")
+        XCTAssertThrowsError(try UpdatePackager.readBack(.copy(of: file.data(maximum: file.size) + Data([1])), root: "Demo.app"))
+        XCTAssertThrowsError(try UpdatePackager.readBack(file, root: "Other.app"))
+        try add("Contents/MacOS/Demo", "Program", 0o700)
+        XCTAssertThrowsError(try UpdatePackager.archive(items, of: app), "changed after it was examined")
     }
 
     func testFrameworkLinksSurvivePacking() throws {
@@ -41,7 +43,7 @@ final class UpdatePackagerTests: XCTestCase {
         for (name, target) in [(versions + "/Current", "A"), ("Contents/Frameworks/Kit.framework/Kit", "Versions/Current/Kit")] {
             try FileManager.default.createSymbolicLink(atPath: app.appendingPathComponent(name).path, withDestinationPath: target)
         }
-        let items = try UpdatePackager.contents(of: app), parsed = try UpdatePackager.readBack(UpdatePackager.archive(items), root: "Demo.app")
+        let items = try UpdatePackager.contents(of: app), parsed = try UpdatePackager.readBack(UpdatePackager.archive(items, of: app), root: "Demo.app")
         XCTAssertEqual(items.filter { if case .link = $0.content { return true } else { return false } }.map(\.path),
                        ["Demo.app/Contents/Frameworks/Kit.framework/Kit", "Demo.app/Contents/Frameworks/Kit.framework/Versions/Current"])
         XCTAssertEqual(parsed.entries.map { UpdatePackager.Item(path: $0.path, content: $0.content, mode: $0.mode) }, items)

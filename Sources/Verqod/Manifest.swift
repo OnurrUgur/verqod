@@ -192,7 +192,7 @@ public struct UpdatePolicy: Sendable {
               url.percentEncodedPath.hasSuffix("/"), url.percentEncodedPath.hasPrefix("/"),
               !url.percentEncodedPath.contains("//"),
               url.percentEncodedPath.split(separator: "/").allSatisfy({ safeToken(String($0)) && $0 != "." && $0 != ".." }),
-              url.string == releaseBase, installedBuild > 0, minimumSequence > 0, maximumArchiveSize > 0, maximumArchiveSize <= 128 * 1024 * 1024,
+              url.string == releaseBase, installedBuild > 0, minimumSequence > 0, maximumArchiveSize > 0, maximumArchiveSize <= UInt64(ArchiveLimits.ceiling),
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey) else { throw UpdateError.invalidConfiguration }
         guard let installed = try? StableVersion(installedVersion), let os = try? StableVersion(runningOS) else { throw UpdateError.invalidConfiguration }
         let fingerprint = sha256Hex(publicKey)

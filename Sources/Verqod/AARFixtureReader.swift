@@ -1,5 +1,6 @@
 import Foundation
 import AppleArchive
+import CryptoKit
 import System
 import Darwin
 
@@ -9,22 +10,59 @@ struct ArchiveLimits: Sendable {
     let maximumEntries: Int
     let maximumFileBytes: Int
     let maximumTotalBytes: Int
-    static let production = Self(maximumEntries:1024,maximumFileBytes:64*1024*1024,maximumTotalBytes:64*1024*1024)
+    /// No archive or limit may be larger, whatever a configuration says.
+    static let ceiling = 2 * 1024 * 1024 * 1024
+    static let production = Self(maximumEntries: 20_000, maximumFileBytes: ceiling, maximumTotalBytes: ceiling)
     static let fixture = Self(maximumEntries: 1024, maximumFileBytes: 16 * 1024 * 1024, maximumTotalBytes: 64 * 1024 * 1024)
 }
 struct ValidatedArchive: Sendable {
-    enum Content: Equatable, Sendable { case folder, file(Data), link(String) }
+    enum Content: Equatable, Sendable { case folder, file(size: Int, sha256: String), link(String) }
     struct Entry: Sendable {
         let components: [String]
         let mode: UInt16
         let content: Content
         fileprivate init(components: [String], mode: UInt16, content: Content) { self.components = components; self.mode = mode; self.content = content }
         var path: String { components.joined(separator: "/") }
-        var data: Data? { if case .file(let data) = content { return data } else { return nil } }
     }
     let root: String
     let entries: [Entry]
-    fileprivate init(root: String, entries: [Entry]) { self.root = root; self.entries = entries }
+    private let source: PrivateFile
+    fileprivate init(root: String, entries: [Entry], source: PrivateFile) { self.root = root; self.entries = entries; self.source = source }
+
+    /// Goes through folders and files in order, without links. `content` hands
+    /// over a file's bytes in pieces and checks them against the first reading.
+    func replay(_ visit: (_ entry: Entry, _ content: ((UnsafeRawBufferPointer) throws -> Void) throws -> Void) throws -> Void) throws {
+        try source.withDecoder { decoder in
+            for entry in entries {
+                guard let header = try decoder.readHeader(), case .string(_, let path)? = header.field(forKey: ArchiveHeader.FieldKey("PAT")),
+                      path.utf8.elementsEqual(entry.path.utf8) else { throw FixtureArchiveError.invalidFormat }
+                switch entry.content {
+                case .link: continue
+                case .folder: try visit(entry) { _ in }
+                case .file(let size, let sha256):
+                    var read = false
+                    try visit(entry) { sink in
+                        guard !read else { throw FixtureArchiveError.invalidFormat }
+                        read = true
+                        guard try AARFixtureReader.content(of: decoder, size: size, sink) == sha256 else { throw FixtureArchiveError.invalidFormat }
+                    }
+                    if !read { _ = try AARFixtureReader.content(of: decoder, size: size) { _ in } }
+                }
+            }
+            guard try decoder.readHeader() == nil else { throw FixtureArchiveError.invalidFormat }
+        }
+    }
+    /// One small file, such as an Info.plist.
+    func data(of path: String, maximum: Int = 1 << 20) throws -> Data? {
+        var result: Data?
+        try replay { entry, content in
+            guard entry.path == path, case .file(let size, _) = entry.content, size <= maximum else { return }
+            var data = Data(capacity: size)
+            try content { data.append(contentsOf: $0) }
+            result = data
+        }
+        return result
+    }
 }
 
 enum AARFixtureReader {
@@ -88,34 +126,38 @@ enum AARFixtureReader {
             }
         }
     }
+    /// Reads the content of the current file in pieces and returns its hash.
+    fileprivate static func content(of decoder: ArchiveStream, size: Int, _ sink: (UnsafeRawBufferPointer) throws -> Void) throws -> String {
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: max(1, min(size, PrivateFile.chunk)), alignment: 16)
+        defer { buffer.deallocate() }
+        var hash = SHA256(), left = size
+        while left > 0 {
+            let part = UnsafeMutableRawBufferPointer(rebasing: buffer[..<min(left, buffer.count)])
+            try decoder.readBlob(key: dat, into: part)
+            hash.update(bufferPointer: UnsafeRawBufferPointer(part))
+            try sink(UnsafeRawBufferPointer(part))
+            left -= part.count
+        }
+        return PrivateFile.hex(hash.finalize())
+    }
     static func read(checked: CheckedArchive, root: String, limits: ArchiveLimits = .fixture, now: Int64) throws -> ValidatedArchive {
-        do { return try decode(checked: checked, root: root, limits: limits, now: now) }
+        try read(checked: checked.onDisk(), root: root, limits: limits, now: now)
+    }
+    static func read(checked: CheckedArchiveFile, root: String, limits: ArchiveLimits = .fixture, now: Int64) throws -> ValidatedArchive {
+        do {
+            let rootParts = try components(root, root: root)
+            guard rootParts.count == 1, root.hasSuffix(".app"), checked.release.manifest.assetURL.hasSuffix(".aar"), checked.release.isFresh(at: now),
+                  limits.maximumEntries > 0, (1...ArchiveLimits.ceiling).contains(limits.maximumFileBytes),
+                  (1...ArchiveLimits.ceiling).contains(limits.maximumTotalBytes) else { throw FixtureArchiveError.invalidFormat }
+            // No decompression stage: only raw Apple Archive, already authenticated and exact-size checked.
+            let entries = try checked.file.withDecoder { try decode($0, root: root, limits: limits) }
+            return ValidatedArchive(root: root, entries: entries, source: checked.file)
+        }
         catch let error as FixtureArchiveError { throw error }
         catch { throw FixtureArchiveError.invalidFormat }
     }
-    private static func decode(checked: CheckedArchive, root: String, limits: ArchiveLimits, now: Int64) throws -> ValidatedArchive {
-        let rootParts = try components(root, root: root)
-        guard rootParts.count == 1, root.hasSuffix(".app"), checked.release.manifest.assetURL.hasSuffix(".aar"), checked.release.isFresh(at: now),
-              (1...4096).contains(limits.maximumEntries), (1...64*1024*1024).contains(limits.maximumFileBytes),
-              (1...128*1024*1024).contains(limits.maximumTotalBytes) else { throw FixtureArchiveError.invalidFormat }
-        // No decompression stage: only raw Apple Archive, already authenticated and exact-size checked.
-        guard let byte = ArchiveByteStream.temporaryFileStream() else { throw FixtureArchiveError.io }
-        defer { try? byte.close() }
-        let written = try checked.payload.withUnsafeBytes { raw -> Int in
-            guard let base = raw.baseAddress else { throw FixtureArchiveError.invalidFormat }
-            var offset = 0
-            while offset < raw.count {
-                let n = try byte.write(from: UnsafeRawBufferPointer(start: base.advanced(by: offset), count: raw.count - offset))
-                guard n > 0, n <= raw.count - offset else { throw FixtureArchiveError.io }
-                offset += n
-            }
-            return offset
-        }
-        guard written == checked.payload.count, try byte.seek(toOffset: 0, relativeTo: .start) == 0,
-              let decoder = ArchiveStream.decodeStream(readingFrom: byte, threadCount: 1) else { throw FixtureArchiveError.invalidFormat }
-        var decoderOpen = true
-        defer { if decoderOpen { try? decoder.close() } }
-        var entries: [ValidatedArchive.Entry] = [], seen = Set<String>(), directories = Set<String>(), total = 0
+    private static func decode(_ decoder: ArchiveStream, root: String, limits: ArchiveLimits) throws -> [ValidatedArchive.Entry] {
+        var entries: [ValidatedArchive.Entry] = [], seen = Set<String>(), directories = Set<String>(), total = 0, files = 0
         while let header = try decoder.readHeader() {
             guard entries.count < limits.maximumEntries else { throw FixtureArchiveError.limitExceeded }
             let keys = Set(header.fieldKey)
@@ -139,11 +181,10 @@ enum AARFixtureReader {
                 guard keys == [pat, typ, mod, dat], mode == 0o644 || mode == 0o755,
                       case .blob(_, let size, _)? = header.field(forKey: dat) else { throw FixtureArchiveError.unsupportedEntry }
                 guard size <= UInt64(limits.maximumFileBytes), size <= UInt64(limits.maximumTotalBytes - total) else { throw FixtureArchiveError.limitExceeded }
-                // Size checked before allocation. Decoder is an SDK parser; malformed input must throw.
-                var data = Data(count: Int(size))
-                if size != 0 { try data.withUnsafeMutableBytes { try decoder.readBlob(key: dat, into: $0) } }
-                total += data.count
-                entries.append(.init(components: parts, mode: UInt16(mode), content: .file(data)))
+                // Decoder is an SDK parser; malformed input must throw.
+                let sha256 = try content(of: decoder, size: Int(size)) { _ in }
+                total += Int(size); files += 1
+                entries.append(.init(components: parts, mode: UInt16(mode), content: .file(size: Int(size), sha256: sha256)))
             case UInt64(ArchiveHeader.EntryType.link.rawValue):
                 guard keys == [pat, typ, mod, lnk], mode == 0o755, case .string(_, let target)? = header.field(forKey: lnk) else { throw FixtureArchiveError.unsupportedEntry }
                 guard validLink(parts, target: target) else { throw FixtureArchiveError.unsafePath }
@@ -151,12 +192,9 @@ enum AARFixtureReader {
             default: throw FixtureArchiveError.unsupportedEntry
             }
         }
-        guard entries.count >= 2, entries.contains(where: { $0.data != nil }) else { throw FixtureArchiveError.invalidFormat }
+        guard entries.count >= 2, files > 0 else { throw FixtureArchiveError.invalidFormat }
         try checkLinks(entries)
-        guard try byte.seek(toOffset: 0, relativeTo: .current) == Int64(checked.payload.count) else { throw FixtureArchiveError.invalidFormat }
-        decoderOpen = false
-        try decoder.close()
-        return ValidatedArchive(root: root, entries: entries)
+        return entries
     }
 }
 
@@ -224,22 +262,12 @@ struct FixtureStage {
             guard fstat(fd,&st)==0,st.st_uid==getuid(),st.st_mode & 0o7777==mode_t(entry.mode) else{
                 throw FixtureArchiveError.unsafePath
             }
-            if let expected=entry.data {
-                guard st.st_mode & S_IFMT==S_IFREG,st.st_nlink==1,st.st_size==expected.count else{throw FixtureArchiveError.unsafePath}
-                var observed=Data(count:expected.count)
-                try observed.withUnsafeMutableBytes{ raw in
-                    if raw.count==0{return}
-                    guard let base=raw.baseAddress else{throw FixtureArchiveError.io}
-                    var offset=0
-                    while offset<raw.count {
-                        let n=Darwin.read(fd,base.advanced(by:offset),raw.count-offset)
-                        if n<0 && errno==EINTR{continue}
-                        guard n>0 else{throw FixtureArchiveError.io}
-                        offset+=n
-                    }
-                }
+            if case .file(let size,let sha256)=entry.content {
+                guard st.st_mode & S_IFMT==S_IFREG,st.st_nlink==1,st.st_size==size else{throw FixtureArchiveError.unsafePath}
+                var hash=SHA256(),count=0
+                try PrivateFile.eachChunk(of:fd){hash.update(bufferPointer:$0);count+=$0.count}
                 var after=stat()
-                guard observed==expected,fstat(fd,&after)==0,after.st_dev==st.st_dev,after.st_ino==st.st_ino,
+                guard count==size,PrivateFile.hex(hash.finalize())==sha256,fstat(fd,&after)==0,after.st_dev==st.st_dev,after.st_ino==st.st_ino,
                       after.st_size==st.st_size,after.st_mode==st.st_mode else {throw FixtureArchiveError.invalidFormat}
             } else {
                 guard st.st_mode & S_IFMT==S_IFDIR,
@@ -342,44 +370,47 @@ struct FixtureStage {
             }
         }
         onFixtureCreated?(stage)
-        // Links come last, so nothing is ever written through one.
-        func isLink(_ entry: ValidatedArchive.Entry) -> Bool { if case .link = entry.content { return true } else { return false } }
-        for entry in archive.entries.filter({ !isLink($0) }) + archive.entries.filter(isLink) {
+        func place(_ entry: ValidatedArchive.Entry, _ make: (_ folder: Int32, _ name: String) throws -> Void) throws {
             guard let leaf = entry.components.last else { throw FixtureArchiveError.unsafePath }
-            let fd = try openParent(rootFD: rootFD, components: entry.components)
-            defer { close(fd) }
-            switch entry.content {
-            case .link(let target):
-                guard symlinkat(target, fd, leaf) == 0 else { throw FixtureArchiveError.io }
-                created.append(entry)
-            case .file(let data):
-                let file = leaf.withCString { openat(fd, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600)) }
-                guard file >= 0 else { throw FixtureArchiveError.io }
-                created.append(entry)
-                defer { close(file) }
-                try data.withUnsafeBytes { buf in
-                    var offset = 0
-                    while offset < buf.count {
-                        guard let base = buf.baseAddress else { throw FixtureArchiveError.io }
-                        let n = Darwin.write(file, base.advanced(by: offset), buf.count - offset)
-                        if n < 0 && errno == EINTR { continue }
-                        guard n > 0 else { throw FixtureArchiveError.io }
-                        offset += n
-                    }
-                }
-                guard fchmod(file, mode_t(entry.mode)) == 0, fcntl(file,F_FULLFSYNC)==0 else { throw FixtureArchiveError.io }
-            case .folder:
-                let status = leaf.withCString { mkdirat(fd, $0, mode_t(0o700)) }
-                guard status == 0 else { throw FixtureArchiveError.io }
-                created.append(entry)
-                let newDirectory = leaf.withCString { openat(fd, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
-                guard newDirectory >= 0 else { throw FixtureArchiveError.io }
-                defer { close(newDirectory) }
-                var info = stat()
-                guard fchmod(newDirectory, mode_t(entry.mode)) == 0, fstat(newDirectory, &info) == 0, info.st_uid == getuid(), (info.st_mode & 0o777) == mode_t(entry.mode) else { throw FixtureArchiveError.io }
-            }
-            guard fsync(fd)==0 else { throw FixtureArchiveError.io }
+            let folder = try openParent(rootFD: rootFD, components: entry.components)
+            defer { close(folder) }
+            try make(folder, leaf)
             if let fail = failAfterEntries, created.count == fail { throw FixtureArchiveError.io }
+        }
+        try archive.replay { entry, content in
+            try place(entry) { folder, name in
+                if entry.content == .folder {
+                    guard mkdirat(folder, name, mode_t(0o700)) == 0 else { throw FixtureArchiveError.io }
+                    created.append(entry)
+                    let new = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    guard new >= 0 else { throw FixtureArchiveError.io }
+                    defer { close(new) }
+                    var info = stat()
+                    guard fchmod(new, mode_t(entry.mode)) == 0, fstat(new, &info) == 0, info.st_uid == getuid(), (info.st_mode & 0o777) == mode_t(entry.mode) else { throw FixtureArchiveError.io }
+                } else {
+                    let file = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+                    guard file >= 0 else { throw FixtureArchiveError.io }
+                    created.append(entry)
+                    defer { close(file) }
+                    try content { try PrivateFile.write($0, to: file) }
+                    guard fchmod(file, mode_t(entry.mode)) == 0, fsync(file) == 0 else { throw FixtureArchiveError.io }
+                }
+            }
+        }
+        // Links come last, so nothing is ever written through one.
+        for entry in archive.entries {
+            guard case .link(let target) = entry.content else { continue }
+            try place(entry) { folder, name in
+                guard symlinkat(target, folder, name) == 0 else { throw FixtureArchiveError.io }
+                created.append(entry)
+            }
+        }
+        // Each folder once, when it is complete; the full flush below then
+        // makes the disk write out everything handed to it so far.
+        for entry in archive.entries where entry.content == .folder {
+            let folder = try openParent(rootFD: rootFD, components: entry.components + [""])
+            defer { close(folder) }
+            guard fsync(folder) == 0 else { throw FixtureArchiveError.io }
         }
         let result = FixtureStage(root: stage, app: stage.appendingPathComponent(archive.root, isDirectory: true), device: identity.st_dev, inode: identity.st_ino)
         guard fsync(rootFD)==0,fcntl(rootFD,F_FULLFSYNC)==0,fsync(parentFD)==0,fcntl(parentFD,F_FULLFSYNC)==0 else { throw FixtureArchiveError.io }
