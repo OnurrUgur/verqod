@@ -6,6 +6,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 
 - New command line tool, `verqod doctor <App.app>`: explains offline what is missing before Verqod can update an app. It changes nothing and needs no keys.
 - `verqod pack <App.app> --output <folder>` writes the update archive, reads it back with the engine's reader and runs doctor on the unpacked copy. It never overwrites a file and signs nothing.
+- `verqod keygen`, `verqod authorize` and `verqod sign` make the keys and the signed feed, keep every signed file in `history/`, and check each result with the verifier the app uses.
 - An isolated Keynod test build updated itself over the internet, with the archive on GitHub Releases and the signed metadata on a separate HTTPS host.
 
 ## [0.1.2] - 2026-12-29
