@@ -11,11 +11,11 @@ struct StagedUpdateCandidate {
     private let installed:URL
     private let stage:FixtureStage
     private let decoded:ValidatedArchive
-    private let archive:CheckedArchive
+    private let archive:CheckedArchiveFile
     private let currentPolicy:ApplicationBundlePolicy
     private let candidatePolicy:ApplicationBundlePolicy
 
-    static func prepare(archive:CheckedArchive,installed:URL,root:String,current:ApplicationBundlePolicy,
+    static func prepare(archive:CheckedArchiveFile,installed:URL,root:String,current:ApplicationBundlePolicy,
                         candidate:ApplicationBundlePolicy,now:Int64)throws->Self {
         let manifest=archive.release.manifest
         guard archive.release.isFresh(at:now),manifest.product==current.bundleID,

@@ -128,14 +128,14 @@ final class ArchiveFixtureTests: XCTestCase {
         XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/more", .regularFile, mode: 0o644, data: Data("world".utf8))], limits: ArchiveLimits(maximumEntries: 10, maximumFileBytes: 10, maximumTotalBytes: 9)))
     }
 
-    func testProductionArchiveSupportsAValid17MiBBinaryWithin64MiBCap() throws {
+    func testAFileThatNeedsSeveralPiecesIsReadExactly() throws {
         let data=Data(repeating:0x53,count:17*1024*1024)
         let entries=[Entry(root,.directory),Entry(root+"/binary",.regularFile,mode:0o755,data:data)]
         let bytes=try fixture(entries)
         let result=try AARFixtureReader.read(checked:checked(bytes),root:root,limits:.production,now:1_800_000_000)
-        XCTAssertEqual(result.entries.last?.data?.count,data.count)
-        XCTAssertEqual(ArchiveLimits.production.maximumTotalBytes,64*1024*1024)
-        XCTAssertEqual(ArchiveLimits.production.maximumFileBytes,ArchiveLimits.production.maximumTotalBytes)
+        XCTAssertEqual(result.entries.last?.content,.file(size:data.count,sha256:sha256Hex(data)))
+        XCTAssertEqual(try result.data(of:root+"/binary",maximum:data.count),data)
+        XCTAssertNil(try result.data(of:root+"/binary",maximum:data.count-1))
     }
 
     func testSignedTrailingGarbageIsRejected() throws {
@@ -202,7 +202,7 @@ final class ArchiveFixtureTests: XCTestCase {
 
     func testEmptyFileAndNonASCIIPath() throws {
         let result = try decode(basic + [Entry(root + "/Contents/empty", .regularFile, mode: 0o644, data: Data())])
-        XCTAssertEqual(result.entries.last?.data, Data())
+        XCTAssertEqual(result.entries.last?.content, .file(size: 0, sha256: sha256Hex(Data())))
         // The Kelvin sign is stored as a plain K, so it is not the name it seems to be.
         XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/\u{212A}elvin", .regularFile, mode: 0o644, data: Data([1]))]))
     }

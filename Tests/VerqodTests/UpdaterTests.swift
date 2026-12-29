@@ -64,7 +64,7 @@ final class UpdaterTests: XCTestCase {
         _ = try FeedSigner.authorize(product: "test.example.app", rootKey: rootKey, releasePublicKey: SigningKeyFile.create(at: releaseKey), days: 1, feed: feed, now: now)
         let app = FeedSigner.SealedApp(product: "test.example.app", version: "2.0.0", minimumOS: "14.0.0", releaseBase: "https://archives.example/",
                                        assetPrefix: "Demo-", build: 2, minimumEpoch: 1, minimumSequence: 1, rootPublicKey: root)
-        _ = try FeedSigner.sign(bytes: Data("app".utf8), app: app, releaseKey: releaseKey, days: 1, feed: feed, now: now)
+        _ = try FeedSigner.sign(file: .copy(of: Data("app".utf8)), app: app, releaseKey: releaseKey, days: 1, feed: feed, now: now)
         let host = try ApplicationBundlePolicy(teamID: "ABCDEFGHIJ", bundleID: "test.example.app", version: "1.0.0", build: 1, executable: "Demo", entitlements: [:])
         let configuration = try VerqodConfiguration(
             hostPolicy: host, officialBuild: true, rootPublicKey: root, minimumEpoch: 1, minimumSequence: 1, minimumLaunchableBuild: 1, runningOS: "15.0.0",

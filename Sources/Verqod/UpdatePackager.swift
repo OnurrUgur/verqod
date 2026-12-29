@@ -50,16 +50,16 @@ package enum UpdatePackager {
             let report = IntegrationDiagnostics.inspect(app: app, ownLoader: ownLoader)
             throw report.hasFailure ? PackagingError.doctorFoundProblems(report) : error
         }
-        let bytes = try archive(items)
-        let (config, size) = try inspectUnpackedCopy(of: bytes, items: items, ownLoader: ownLoader)
+        let file = try archive(items, of: app)
+        let config = try inspectUnpackedCopy(of: file, items: items, ownLoader: ownLoader)
         guard let version = config["HostVersion"] as? String, let build = config["HostBuild"] as? UInt64,
               let prefix = config["AssetPrefix"] as? String, let base = config["ReleaseBase"] as? String else { throw PackagingError.archiveRefused }
         let name = prefix + version + ".aar"
-        try write(bytes, to: folder.appendingPathComponent(name))
-        return PackagedUpdate(file: name, version: version, build: build, size: size, sha256: sha256Hex(bytes), url: base + "v" + version + "/" + name)
+        try write(to: folder.appendingPathComponent(name)) { target in try file.eachChunk { try PrivateFile.write($0, to: target) } }
+        return PackagedUpdate(file: name, version: version, build: build, size: UInt64(file.size), sha256: file.sha256, url: base + "v" + version + "/" + name)
     }
 
-    /// Reads every item once. Parents come before their contents, and order does not depend on the disk.
+    /// Lists every item with its hash. Parents come before their contents, and order does not depend on the disk.
     static func contents(of app: URL) throws -> [Item] {
         let root = app.lastPathComponent
         var items: [Item] = [], total = 0
@@ -74,8 +74,8 @@ package enum UpdatePackager {
                 for name in names.sorted() { try visit(url.appendingPathComponent(name), path + "/" + name) }
             case S_IFREG:
                 total += Int(node.st_size)
-                guard total <= ArchiveLimits.production.maximumTotalBytes, let data = read(url, expecting: node) else { throw PackagingError.unreadable(path) }
-                items.append(Item(path: path, content: .file(data), mode: node.st_mode & 0o111 != 0 ? 0o755 : 0o644))
+                guard total <= ArchiveLimits.production.maximumTotalBytes, let sha256 = try? content(of: url, expecting: node, { _ in }) else { throw PackagingError.unreadable(path) }
+                items.append(Item(path: path, content: .file(size: Int(node.st_size), sha256: sha256), mode: node.st_mode & 0o111 != 0 ? 0o755 : 0o644))
             case S_IFLNK:
                 guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path),
                       AARFixtureReader.validLink(path.split(separator: "/").map(String.init), target: target) else { throw PackagingError.unreadable(path) }
@@ -87,19 +87,25 @@ package enum UpdatePackager {
         return items
     }
 
-    /// The file that was just examined, not one swapped in afterwards.
-    private static func read(_ url: URL, expecting node: stat) -> Data? {
+    /// The hash of the file that was just examined, not one swapped in afterwards.
+    private static func content(of url: URL, expecting node: stat, _ sink: (UnsafeRawBufferPointer) throws -> Void) throws -> String {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var now = stat()
-        guard fstat(descriptor, &now) == 0, now.st_ino == node.st_ino, now.st_dev == node.st_dev,
-              let data = try? handle.readToEnd() ?? Data(), data.count == Int(node.st_size) else { return nil }
-        return data
+        guard descriptor >= 0 else { throw PackagingError.unreadable(url.lastPathComponent) }
+        defer { close(descriptor) }
+        var now = stat(), hash = SHA256(), left = Int(node.st_size)
+        guard fstat(descriptor, &now) == 0, now.st_ino == node.st_ino, now.st_dev == node.st_dev else { throw PackagingError.unreadable(url.lastPathComponent) }
+        try PrivateFile.eachChunk(of: descriptor) {
+            left -= $0.count
+            guard left >= 0 else { throw PackagingError.unreadable(url.lastPathComponent) }
+            hash.update(bufferPointer: $0)
+            try sink($0)
+        }
+        guard left == 0 else { throw PackagingError.unreadable(url.lastPathComponent) }
+        return PrivateFile.hex(hash.finalize())
     }
 
     /// Uncompressed Apple Archive with exactly the fields the engine's reader allows.
-    static func archive(_ items: [Item]) throws -> Data {
+    static func archive(_ items: [Item], of app: URL) throws -> PrivateFile {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("verqod-pack-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -119,40 +125,44 @@ package enum UpdatePackager {
             header.append(.string(key: ArchiveHeader.FieldKey("PAT"), value: item.path))
             header.append(.uint(key: ArchiveHeader.FieldKey("TYP"), value: UInt64(type.rawValue)))
             header.append(.uint(key: ArchiveHeader.FieldKey("MOD"), value: UInt64(item.mode)))
-            if case .file(let data) = item.content { header.append(.blob(key: content, size: UInt64(data.count))) }
+            if case .file(let size, _) = item.content { header.append(.blob(key: content, size: UInt64(size))) }
             if case .link(let target) = item.content { header.append(.string(key: ArchiveHeader.FieldKey("LNK"), value: target)) }
             try encoder.writeHeader(header)
-            if case .file(let data) = item.content, !data.isEmpty { try data.withUnsafeBytes { try encoder.writeBlob(key: content, from: $0) } }
+            if case .file(let size, let sha256) = item.content {
+                let source = item.path.split(separator: "/").dropFirst().reduce(app) { $0.appendingPathComponent(String($1)) }
+                var node = stat()
+                guard lstat(source.path, &node) == 0, node.st_size == size,
+                      try self.content(of: source, expecting: node, { try encoder.writeBlob(key: content, from: $0) }) == sha256 else { throw PackagingError.unreadable(item.path) }
+            }
         }
         encoderOpen = false
         try encoder.close()
         streamOpen = false
         try stream.close()
-        return try Data(contentsOf: file)
+        return try PrivateFile.copy(of: file, maximum: ArchiveLimits.production.maximumTotalBytes)
     }
 
     /// Reads the archive as the engine will. The throwaway key only satisfies
     /// the reader, which accepts nothing without a verified manifest.
-    static func readBack(_ bytes: Data, root: String) throws -> ValidatedArchive {
+    static func readBack(_ file: PrivateFile, root: String) throws -> ValidatedArchive {
         do {
             let key = Curve25519.Signing.PrivateKey(), now = Int64(Date().timeIntervalSince1970), base = "https://local.example/"
             let policy = try UpdatePolicy(product: "local.example", channel: "stable", officialBuild: true, publicKey: key.publicKey.rawRepresentation,
                                           installedVersion: "0.0.1", installedBuild: 1, runningOS: "14.0.0", releaseBase: base, assetPrefix: "a",
-                                          assetExtension: "aar", maximumArchiveSize: 128 * 1024 * 1024, minimumSequence: 1, checkpoint: .firstUse)
+                                          assetExtension: "aar", maximumArchiveSize: UInt64(ArchiveLimits.ceiling), minimumSequence: 1, checkpoint: .firstUse)
             let payload = try ReleaseManifest(product: "local.example", channel: "stable", version: "0.0.2", build: 2, sequence: 1, issuedAt: now,
                                               expiresAt: now + 3600, minimumOS: "14.0.0", assetURL: base + "v0.0.2/a0.0.2.aar",
-                                              assetSize: UInt64(bytes.count), sha256: sha256Hex(bytes)).canonicalBytes()
+                                              assetSize: UInt64(file.size), sha256: file.sha256).canonicalBytes()
             let envelope = try SignedEnvelope(keyID: policy.keyID, payload: payload,
                                               signature: key.signature(for: ReleaseManifest.signingBytes(payload))).canonicalBytes()
             guard case .available(let release) = try policy.verify(envelope: envelope, now: now) else { throw PackagingError.archiveRefused }
-            return try AARFixtureReader.read(checked: ArchiveIntegrity.verify(bytes, for: release, now: now), root: root, limits: .production, now: now)
+            return try AARFixtureReader.read(checked: ArchiveIntegrity.verify(file, for: release, now: now), root: root, limits: .production, now: now)
         } catch { throw PackagingError.archiveRefused }
     }
 
-    private static func inspectUnpackedCopy(of bytes: Data, items: [Item], ownLoader: Bool) throws -> (config: [String: Any], size: UInt64) {
-        let parsed = try readBack(bytes, root: items[0].path)
-        guard parsed.entries.map({ Item(path: $0.path, content: $0.content, mode: $0.mode) }) == items,
-              bytes.count <= ArchiveLimits.production.maximumTotalBytes else { throw PackagingError.archiveRefused }
+    private static func inspectUnpackedCopy(of file: PrivateFile, items: [Item], ownLoader: Bool) throws -> [String: Any] {
+        let parsed = try readBack(file, root: items[0].path)
+        guard parsed.entries.map({ Item(path: $0.path, content: $0.content, mode: $0.mode) }) == items else { throw PackagingError.archiveRefused }
         let stage = try FixtureStage.create(from: parsed)
         defer { try? FileManager.default.removeItem(at: stage.root) }
         try stage.verifyExactContents(parsed)
@@ -164,14 +174,19 @@ package enum UpdatePackager {
         guard let data = try? Data(contentsOf: copy.appendingPathComponent("Contents/Info.plist")),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let config = plist["VerqodConfiguration"] as? [String: Any] else { throw PackagingError.archiveRefused }
-        return (config, UInt64(bytes.count))
+        return config
     }
 
     static func write(_ bytes: Data, to file: URL) throws {
+        try write(to: file) { target in try bytes.withUnsafeBytes { try PrivateFile.write($0, to: target) } }
+    }
+    private static func write(to file: URL, _ content: (Int32) throws -> Void) throws {
         let descriptor = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else { throw errno == EEXIST ? PackagingError.outputExists(file.lastPathComponent) : PackagingError.writeFailed }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        do { try handle.write(contentsOf: bytes); try handle.synchronize() }
-        catch { unlink(file.path); throw PackagingError.writeFailed }
+        defer { close(descriptor) }
+        do {
+            try content(descriptor)
+            guard fsync(descriptor) == 0 else { throw PackagingError.writeFailed }
+        } catch { unlink(file.path); throw PackagingError.writeFailed }
     }
 }

@@ -209,12 +209,13 @@ public struct VerqodHostClient:Sendable {
     }
     /// Explicit user action. Download and verify, then persist only public
     /// update evidence. The helper will independently check everything again.
-    public func prepare(_ offer:VerqodUpdateOffer) async throws->VerqodPreparedUpdate {
+    /// `progress` gets the finished part of the download, from 0 to 1, on any thread.
+    public func prepare(_ offer:VerqodUpdateOffer,progress:(@Sendable (Double)->Void)?=nil) async throws->VerqodPreparedUpdate {
         let verified=try current(offer)
         let checked=try await NativeTransport.fetchCheckedArchive(for:verified.release,redirectHosts:configuration.redirectHosts,
-            clock:{Int64(Date().timeIntervalSince1970)})
+            clock:{Int64(Date().timeIntervalSince1970)},progress:progress)
         try Task.checkCancellation()
-        let directory=try HelperMaterial.write(authorization:verified.authorization,manifest:verified.manifest,asset:checked.payload,
+        let directory=try HelperMaterial.write(authorization:verified.authorization,manifest:verified.manifest,asset:checked.file,
             maximumAssetBytes:configuration.maximumAssetBytes)
         return VerqodPreparedUpdate(offer:verified,materialDirectory:directory)
     }

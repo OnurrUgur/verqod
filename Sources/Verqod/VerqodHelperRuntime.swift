@@ -109,7 +109,8 @@ public enum VerqodHelperRuntime {
             let capability=try readCapability()
             let malformed=operation == .confirmMalformedMarkerRecovery
             let raw=try HelperMaterial.read(directory:URL(fileURLWithPath:arguments[4]),maximumAssetBytes:malformed ? 32:1)
-            guard malformed ? raw.asset.count==32 : raw.asset==Data([0]) else{throw UpdateError.invalidConfiguration}
+            let asset=try raw.asset.data(maximum:32)
+            guard malformed ? asset.count==32 : asset==Data([0]) else{throw UpdateError.invalidConfiguration}
             let now=Int64(Date().timeIntervalSince1970)
             if operation == .resumeProvisioning {
                 guard raw.manifest==Data([0]) else{throw UpdateError.invalidConfiguration}
@@ -125,7 +126,7 @@ public enum VerqodHelperRuntime {
                 hostIdentifier:configuration.hostPolicy.bundleID,helperCodeID:try ownCodeID())
             guard proof.application.path==installed.path else{throw UpdateError.invalidSignature}
             let digest=CheckpointControlBinding.digest(operation:operation,authorization:raw.authorization,manifest:raw.manifest,
-                markerDigest:malformed ? raw.asset:nil)
+                markerDigest:malformed ? asset:nil)
             _=try PeerResponse(transaction:transaction,releaseDigest:digest)
                 .authenticate(fd:fd,secret:capability,peer:proof,readyTimeoutMilliseconds:180_000,beforeReady:{ _ in
                     try proof.requireLiveConnection(fd)
