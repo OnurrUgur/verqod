@@ -9,14 +9,18 @@ extension VerqodConfiguration {
     /// Reads the configuration sealed in the running app or helper.
     ///
     /// Returns nil when there is none, as in a development build, so updates
-    /// stay off. Throws when there is one that can't be trusted or used. The
-    /// values come from the code signature, not from the Info.plist on disk.
+    /// stay off. Throws when the signature is broken or the configuration can't be
+    /// used. Don't open user data then: this may be a damaged or half-replaced
+    /// app. Offer the download page instead. The values come from the code signature, not from the Info.plist on disk.
     public static func sealedInRunningCode() throws -> VerqodConfiguration? {
         var code: SecCode?, staticCode: SecStaticCode?, info: CFDictionary?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCheckValidity(code, [], nil) == errSecSuccess,
-              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { throw UpdateError.invalidSignature }
+        let validity = SecCodeCheckValidity(code, [], nil)
+        if validity == errSecCSUnsigned { return nil } // a plain development build
+        guard validity == errSecSuccess, SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
               SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let plist = (info as? [String: Any])?[kSecCodeInfoPList as String] as? [String: Any] else { return nil }
+              let values = info as? [String: Any] else { throw UpdateError.invalidSignature }
+        guard let plist = values[kSecCodeInfoPList as String] as? [String: Any] else { return nil }
         guard let configuration = try sealed(in: plist, runningOS: ProcessInfo.processInfo.operatingSystemVersion) else { return nil }
         if plist["CFBundleIdentifier"] as? String == configuration.hostPolicy.bundleID {
             // The exact Developer ID identity, before the app contacts anything.

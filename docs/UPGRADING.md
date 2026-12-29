@@ -31,7 +31,7 @@ Verqod is compiled into your app, so it does not update itself. You choose a ver
 4. Install the previous release of your app on a test Mac and let it update to the new build. The version that is already installed does the updating, so test from each version your users still have.
 5. Publish.
 
-Never lower a security floor, change the root key or change the helper's identifier in an upgrade. Installed apps refuse such a release.
+Never lower a security floor, and keep the values listed under [Raise security floors safely](INTEGRATION.md#raise-security-floors-safely) as they are: root key, addresses, asset prefix, helper identifier, team, program name and entitlements. Installed apps refuse a release that changes them, without telling the user. `verqod sign` stops you if it knows the previous release. If you must change one, offer that release as a manual download.
 
 ## Versions
 

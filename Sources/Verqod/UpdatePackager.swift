@@ -42,16 +42,16 @@ package struct PackagedUpdate: Codable, Equatable, Sendable {
 package enum UpdatePackager {
     struct Item: Equatable { let path: String, data: Data?, mode: UInt16 }
 
-    package static func pack(app input: URL, into folder: URL) throws -> PackagedUpdate {
+    package static func pack(app input: URL, into folder: URL, ownLoader: Bool = false) throws -> PackagedUpdate {
         let app = input.standardizedFileURL
         let items: [Item]
         do { items = try contents(of: app) } catch {
             // Links, special files and oversized apps end here. Doctor names them.
-            let report = IntegrationDiagnostics.inspect(app: app)
+            let report = IntegrationDiagnostics.inspect(app: app, ownLoader: ownLoader)
             throw report.hasFailure ? PackagingError.doctorFoundProblems(report) : error
         }
         let bytes = try archive(items)
-        let (config, size) = try inspectUnpackedCopy(of: bytes, items: items)
+        let (config, size) = try inspectUnpackedCopy(of: bytes, items: items, ownLoader: ownLoader)
         guard let version = config["HostVersion"] as? String, let build = config["HostBuild"] as? UInt64,
               let prefix = config["AssetPrefix"] as? String, let base = config["ReleaseBase"] as? String else { throw PackagingError.archiveRefused }
         let name = prefix + version + ".aar"
@@ -143,7 +143,7 @@ package enum UpdatePackager {
         } catch { throw PackagingError.archiveRefused }
     }
 
-    private static func inspectUnpackedCopy(of bytes: Data, items: [Item]) throws -> (config: [String: Any], size: UInt64) {
+    private static func inspectUnpackedCopy(of bytes: Data, items: [Item], ownLoader: Bool) throws -> (config: [String: Any], size: UInt64) {
         let parsed = try readBack(bytes, root: items[0].path)
         guard parsed.entries.map({ Item(path: $0.components.joined(separator: "/"), data: $0.data, mode: $0.mode) }) == items,
               bytes.count <= ArchiveLimits.production.maximumTotalBytes else { throw PackagingError.archiveRefused }
@@ -151,7 +151,7 @@ package enum UpdatePackager {
         defer { try? FileManager.default.removeItem(at: stage.root) }
         try stage.verifyExactContents(parsed)
         let copy = try stage.verifiedAppURL()
-        let report = IntegrationDiagnostics.inspect(app: copy)
+        let report = IntegrationDiagnostics.inspect(app: copy, ownLoader: ownLoader)
         guard !report.hasFailure, report.findings.contains(where: { $0.id == "engine" && $0.status == .pass }) else {
             throw PackagingError.doctorFoundProblems(report)
         }

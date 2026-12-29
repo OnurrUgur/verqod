@@ -103,15 +103,46 @@ final class FeedSignerTests: XCTestCase {
         XCTAssertEqual(try sign(key: next, now: after(1)).sequence, 3)
     }
 
-    func testLosingACurrentFileDoesNotRestartTheNumbering() throws {
+    func testLosingFilesDoesNotRestartTheNumbering() throws {
         try authorize(); try sign(); try sign()
         for name in ["authorization.json", "manifest.json"] { try FileManager.default.removeItem(at: feed.appendingPathComponent(name)) }
-        XCTAssertThrowsError(try sign()) { XCTAssertEqual($0 as? FeedError, .noAuthorization) }
+        XCTAssertEqual(try sign().sequence, 3)
+        guard case .available = try check(installed: "0.9.0", 1, now: start) else { return XCTFail("Not offered") }
         XCTAssertEqual(try authorize().epoch, 2)
         XCTAssertEqual(try sign().sequence, 1001)
+        // Manifests missing from history, then all of history.
+        let epoch = feed.appendingPathComponent("history/epoch/2")
+        for name in try FileManager.default.contentsOfDirectory(atPath: epoch.path) where name.hasPrefix("manifest-") { try FileManager.default.removeItem(at: epoch.appendingPathComponent(name)) }
+        XCTAssertThrowsError(try sign()) { XCTAssertEqual($0 as? FeedError, .feedUnreadable("history")) }
         try FileManager.default.removeItem(at: feed.appendingPathComponent("history"))
         XCTAssertThrowsError(try authorize()) { XCTAssertEqual($0 as? FeedError, .feedUnreadable("history")) }
         XCTAssertThrowsError(try sign()) { XCTAssertEqual($0 as? FeedError, .feedUnreadable("history")) }
+    }
+
+    func testANewAuthorizationDoesNotBreakTheFeedBeforeTheNextSignature() throws {
+        try authorize(); try sign()
+        try authorize(now: after(1))
+        guard case .available = try check(installed: "0.9.0", 1, now: after(1)) else { return XCTFail("Feed broken") }
+        try sign(now: after(1))
+        guard case .available = try check(installed: "0.9.0", 1, now: after(1)) else { return XCTFail("Not offered") }
+    }
+
+    func testValuesInstalledAppsRefuseToChangeAreFixed() throws {
+        let config: [String: Any] = ["TeamID": "A", "HostExecutable": "Demo", "HostEntitlements": ["a": true], "HelperIdentifier": "h", "RootPublicKey": "k",
+                                     "ReleaseBase": "https://a.example/", "AssetPrefix": "p", "MetadataOrigin": "https://m.example", "AuthorizationURL": "x",
+                                     "ManifestURL": "y", "AssetRedirectHosts": ["b", "a"], "MinimumEpoch": UInt64(2), "MinimumSequence": UInt64(2), "MinimumLaunchableBuild": UInt64(2)]
+        func release(_ changes: [String: Any], _ version: String = "1.1.0", _ build: UInt64 = 3) throws -> FeedSigner.SealedApp {
+            var value = app(version, build)
+            value.terms = try .init(config.merging(changes) { $1 })
+            return value
+        }
+        try authorize()
+        try sign("one", release([:], "1.0.0", 2))
+        for (key, value) in [("ReleaseBase", "https://b.example/"), ("AssetPrefix", "q"), ("ManifestURL", "z"), ("AssetRedirectHosts", ["a"]), ("HelperIdentifier", "i"),
+                             ("HostEntitlements", ["a": false]), ("MinimumEpoch", UInt64(1)), ("MinimumLaunchableBuild", UInt64(1))] as [(String, Any)] {
+            XCTAssertThrowsError(try sign("two", release([key: value])), key) { XCTAssertTrue("\($0)".contains(key), "\($0)") }
+        }
+        XCTAssertEqual(try sign("two", release(["AssetRedirectHosts": ["a", "b"], "MinimumEpoch": UInt64(3)])).sequence, 2)
     }
 
     func testWrongKeysAndTamperedFilesAreRefused() throws {
@@ -124,7 +155,8 @@ final class FeedSignerTests: XCTestCase {
         XCTAssertThrowsError(try sign(key: rootKey)) { XCTAssertEqual($0 as? FeedError, .wrongOnlineKey) }
         XCTAssertThrowsError(try sign(days: 31))
         XCTAssertThrowsError(try sign("one", app(minimumEpoch: 2)))
-        let file = feed.appendingPathComponent("authorization.json")
+        let folder = feed.appendingPathComponent("history/epoch/1")
+        let file = folder.appendingPathComponent(try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: folder.path).first))
         var bytes = try Data(contentsOf: file)
         bytes[bytes.count / 2] ^= 1
         try bytes.write(to: file)
@@ -142,7 +174,7 @@ final class FeedSignerTests: XCTestCase {
     /// not available here, so the archive is read and the wrong root is refused.
     func testActualSignedArchiveIsReadAndAForeignFeedRefused() throws {
         guard let path = ProcessInfo.processInfo.environment["VERQOD_TEST_DOCTOR_APP"] else { throw XCTSkip("No signed app configured") }
-        let update = try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder)
+        let update = try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder, ownLoader: true)
         let sealed = try FeedSigner.sealedApp(in: Data(contentsOf: folder.appendingPathComponent(update.file)))
         XCTAssertEqual(sealed.version, update.version); XCTAssertEqual(sealed.build, update.build)
         _ = try FeedSigner.authorize(product: sealed.product, rootKey: rootKey, releasePublicKey: releasePublic, days: 1, feed: feed)

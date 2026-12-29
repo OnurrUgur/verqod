@@ -23,15 +23,15 @@ final class UpdaterTests: XCTestCase {
         func checkpointStatus() async throws -> VerqodCheckpointStatus { status }
         func perform(_ operation: VerqodCheckpointOperation) async throws { note(operation.rawValue); status = .ready }
         func manualReason() -> String? { manual }
-        func prepare(_ offer: VerqodUpdateOffer) async throws -> UpdaterStart {
+        func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate {
             note("prepare")
             if prepareFails { throw UpdateError.archiveMismatch }
-            return { gate, ticket, _ in
+            return PreparedUpdate(start: { gate, ticket, _ in
                 self.note("start")
                 await self.duringStart?()
                 if self.startFails { _ = gate.cancel(ticket); throw UpdateError.invalidSignature }
                 return Handoff(gate, ticket, self)
-            }
+            }, discard: { self.note("discard") })
         }
         func confirmRecovery(_ transaction: UUID) async throws { note("recover"); if recoveryFails { throw UpdateError.invalidTransition } }
         func confirmRecovery(caseID: UUID, markerDigest: Data) async throws { note("recover damaged"); if recoveryFails { throw UpdateError.invalidTransition } }
@@ -103,8 +103,8 @@ final class UpdaterTests: XCTestCase {
 
     func testStepsRunInOrderAndAnAppThatStaysOpenIsReopenedForWork() async throws {
         XCTAssertEqual(updater.launch(arguments: ["app"]), .normal)
-        try await assertInstall(.workDidNotFinish) { self.engine.note("save"); return self.marker.status() != .clear && self.updater.gate.admit() == nil }
-        XCTAssertEqual(engine.steps, ["prepare", "save", "start", "release", "quit", "abort"])
+        try await assertInstall(.workDidNotFinish) { self.engine.note("save"); return self.marker.status() == .clear && self.updater.gate.admit() == nil }
+        XCTAssertEqual(engine.steps, ["prepare", "save", "start", "release", "quit", "abort", "discard"])
         assertReady()
     }
 
@@ -136,6 +136,7 @@ final class UpdaterTests: XCTestCase {
         engine.releaseFails = true; engine.abortWorks = false
         try await assertInstall(.outcomeUnknown)
         assertClosed()
+        XCTAssertFalse(engine.steps.contains("discard"), "The helper may still be using it")
         do { _ = try await updater.check(); XCTFail("Checked") } catch { XCTAssertEqual(error as? VerqodUpdater.Problem, .notReady) }
     }
 
@@ -144,7 +145,7 @@ final class UpdaterTests: XCTestCase {
         let work = try XCTUnwrap(updater.gate.admit())
         try await assertInstall(.workDidNotFinish) { XCTFail("Saved too early"); return true }
         updater.gate.finish(work)
-        XCTAssertEqual(engine.steps, ["prepare"])
+        XCTAssertEqual(engine.steps, ["prepare", "discard"])
         assertReady()
     }
 
@@ -153,7 +154,7 @@ final class UpdaterTests: XCTestCase {
         let updater = updater!
         engine.duringStart = { await MainActor.run { XCTAssertEqual(updater.phase, .verifying); updater.cancel(); XCTAssertEqual(updater.phase, .cancelling) } }
         try await assertInstall(.cancelled)
-        XCTAssertEqual(engine.steps, ["prepare", "start", "abort"])
+        XCTAssertEqual(engine.steps, ["prepare", "start", "abort", "discard"])
         assertReady()
     }
 
@@ -208,6 +209,21 @@ final class UpdaterTests: XCTestCase {
         XCTAssertTrue(updater.continueWithoutFinishing())
         XCTAssertNotNil(updater.gate.admit())
         XCTAssertEqual(marker.status(), .pending(transaction))
+        XCTAssertEqual(updater.phase, .recovery, "Updates stay off")
+    }
+
+    func testAnUnusableMarkerFolderNeverLocksPeopleOut() throws {
+        // Loose permissions, as after a restore, are repaired.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        XCTAssertEqual(make().launch(arguments: ["app"]), .normal)
+        // Anything worse opens recovery, and the app can still be used.
+        let lock = folder.appendingPathComponent("verqod-helper.active")
+        try? FileManager.default.removeItem(at: lock)
+        try Data("damaged".utf8).write(to: lock)
+        XCTAssertEqual(updater.launch(arguments: ["app"]), .recovery)
+        XCTAssertNil(updater.gate.admit())
+        XCTAssertTrue(updater.continueWithoutFinishing())
+        XCTAssertNotNil(updater.gate.admit())
         XCTAssertEqual(updater.phase, .recovery, "Updates stay off")
     }
 

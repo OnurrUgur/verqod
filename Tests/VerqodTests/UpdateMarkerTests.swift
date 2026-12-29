@@ -106,24 +106,31 @@ final class UpdateMarkerTests: XCTestCase {
 
     func testALeftoverMarkerMeansRecovery() {
         for status: VerqodUpdateMarker.Status in [.pending(UUID()), .unavailable] {
-            XCTAssertEqual(VerqodUpdateMarker.startupMode(status: status, helperActive: false, candidateRequested: false), .recovery)
+            XCTAssertEqual(VerqodUpdateMarker.startupMode(status: status, helper:.inactive, candidateRequested: false), .recovery)
         }
     }
 
     func testActiveHelperBlocksManualLaunchEvenWhenMarkerUnreadableOrAbsent() {
         for status:VerqodUpdateMarker.Status in [.clear,.pending(UUID()),.unavailable] {
-            XCTAssertEqual(VerqodUpdateMarker.startupMode(status:status,helperActive:true,candidateRequested:false),.blocked)
+            XCTAssertEqual(VerqodUpdateMarker.startupMode(status:status,helper:.active,candidateRequested:false),.blocked)
+        }
+    }
+
+    func testAnUnreadableHelperLockMeansRecoveryNotALockedApp() {
+        for status: VerqodUpdateMarker.Status in [.clear, .pending(UUID()), .unavailable] {
+            XCTAssertEqual(VerqodUpdateMarker.startupMode(status: status, helper: .unavailable, candidateRequested: false), .recovery)
+            XCTAssertEqual(VerqodUpdateMarker.startupMode(status: status, helper: .unavailable, candidateRequested: true), .blocked)
         }
     }
 
     func testCandidateRequiresExactPendingMarkerAndActiveHelper() {
         let tx=UUID()
-        let mode=VerqodUpdateMarker.startupMode(status:.pending(tx),helperActive:true,candidateRequested:true)
+        let mode=VerqodUpdateMarker.startupMode(status:.pending(tx),helper:.active,candidateRequested:true)
         XCTAssertEqual(mode,.candidate)
-        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.pending(tx),helperActive:false,candidateRequested:true),.blocked)
-        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.unavailable,helperActive:true,candidateRequested:true),.blocked)
-        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.clear,helperActive:false,candidateRequested:true),.blocked)
-        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.clear,helperActive:false,candidateRequested:false),.normal)
+        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.pending(tx),helper:.inactive,candidateRequested:true),.blocked)
+        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.unavailable,helper:.active,candidateRequested:true),.blocked)
+        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.clear,helper:.inactive,candidateRequested:true),.blocked)
+        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:.clear,helper:.inactive,candidateRequested:false),.normal)
     }
 
     func testFinishWaitsForTransientSharedLockAndNeverClearsDifferentTransaction() throws {
@@ -269,7 +276,7 @@ final class UpdateMarkerTests: XCTestCase {
         XCTAssertEqual(plain.status(),.clear)
         XCTAssertEqual(plain.helperActivity(),.inactive)
         XCTAssertEqual(try plain.withLaunchPermit{7},7)
-        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:plain.status(),helperActive:plain.helperIsActive(),candidateRequested:false),.normal)
+        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:plain.status(),helper:plain.helperActivity(),candidateRequested:false),.normal)
         XCTAssertEqual(configured.status(),.pending(tx),"the marker is left for a build that can resolve it")
     }
 
@@ -291,7 +298,7 @@ final class UpdateMarkerTests: XCTestCase {
             withExtendedLifetime(access){}
         }
         XCTAssertEqual(marker.status(),.pending(tx),"updates stay blocked afterwards")
-        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:marker.status(),helperActive:false,candidateRequested:false),.recovery)
+        XCTAssertEqual(VerqodUpdateMarker.startupMode(status:marker.status(),helper:.inactive,candidateRequested:false),.recovery)
     }
 
     func testHostAccessWithDamagedMarkerLeavesItUntouched() throws {

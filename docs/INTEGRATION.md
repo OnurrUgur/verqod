@@ -74,7 +74,9 @@ await VerqodStockHelper.main()
 `VerqodUpdater` runs the app's side, in the order the helper expects. It uses the ready-made helper's update marker for you:
 
 ```swift
-let updater = try VerqodUpdater.sealed()   // nil in a development build
+let updater: VerqodUpdater?
+do { updater = try VerqodUpdater.sealed() }   // nil in a development build
+catch { return showDownloadPage() }           // damaged app: do not open any data
 
 switch updater?.launch() ?? .normal {      // first thing at launch
 case .normal: startApp()
@@ -86,11 +88,11 @@ case .mustQuit: exit(0)                    // the app is being replaced right no
 }
 ```
 
-Later, from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
+Later, from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. When you use the ready-made parts, `verqod doctor` fails if they could not load your configuration; `--own-loader` is only for apps with their own helper program. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
 
 ## Raise security floors safely
 
-A new release may keep or raise `MinimumEpoch`, `MinimumSequence` and `MinimumLaunchableBuild`. Verqod refuses a release that lowers one, whose launchable floor is above its own build, or whose epoch or sequence floor the authorization installing it does not meet. The root key, origins and helper identity must stay the same.
+A new release may keep or raise `MinimumEpoch`, `MinimumSequence` and `MinimumLaunchableBuild`. Verqod refuses a release that lowers one, whose launchable floor is above its own build, or whose epoch or sequence floor the authorization installing it does not meet. These must stay exactly the same: `TeamID`, `HostExecutable`, `HostEntitlements`, `HelperIdentifier`, `RootPublicKey`, `ReleaseBase`, `AssetPrefix`, `MetadataOrigin`, `AuthorizationURL`, `ManifestURL` and `AssetRedirectHosts`. `verqod sign` compares them with the previous release and refuses a change.
 
 A raised floor takes effect once the release is installed. If that update fails, the previous version is still restored. Protection against installing older releases comes from the protected checkpoint, not from `MinimumLaunchableBuild`.
 

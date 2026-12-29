@@ -12,6 +12,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - `VerqodStockHelper` is a ready-made helper program, `VerqodConfiguration.sealedInRunningCode()` loads the sealed configuration, and `VerqodUpdateMarker` keeps an app and its helper from working against each other. The new sealed key `ManualDownloadURL` is required to use them.
 - `VerqodUpdater` runs the app's side of an update: launch checks, setup, installation, cancelling and recovery. It has no window yet; an app binds its own view to it.
 - `verqod init` and `verqod seal` add the helper and the sealed configuration to a built app and sign both. `Examples/SampleApp` is a complete small app that updates itself.
+- `verqod sign` refuses a release that changes values installed apps compare, such as the addresses or the entitlements.
 - New guide: [how to move to a new version](docs/UPGRADING.md). Every release now says what to change.
 - The signed sample app and an isolated Keynod test build updated themselves over the internet, with the archive on GitHub Releases and the signed metadata on a separate HTTPS host.
 

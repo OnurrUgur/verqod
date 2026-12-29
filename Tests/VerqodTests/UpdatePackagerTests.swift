@@ -67,11 +67,11 @@ final class UpdatePackagerTests: XCTestCase {
     /// Opt-in: the path of a signed app that is known to update with Verqod.
     func testActualSignedAppIsPacked() throws {
         guard let path = ProcessInfo.processInfo.environment["VERQOD_TEST_DOCTOR_APP"] else { throw XCTSkip("No signed app configured") }
-        let update = try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder)
+        let update = try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder, ownLoader: true)
         let bytes = try Data(contentsOf: folder.appendingPathComponent(update.file))
         XCTAssertEqual(update.size, UInt64(bytes.count))
         XCTAssertEqual(update.sha256, sha256Hex(bytes))
         XCTAssertTrue(update.url.hasSuffix("/v\(update.version)/\(update.file)"))
-        XCTAssertThrowsError(try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder))
+        XCTAssertThrowsError(try UpdatePackager.pack(app: URL(fileURLWithPath: path), into: folder, ownLoader: true))
     }
 }

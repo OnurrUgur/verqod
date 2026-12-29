@@ -68,7 +68,8 @@ public final class VerqodUpdater: ObservableObject {
     public func launch(arguments: [String] = CommandLine.arguments) -> Launch {
         if let launched { return launched }
         let result: Launch
-        switch VerqodUpdateMarker.startupMode(status: marker.status(), helperActive: marker.helperIsActive(),
+        marker.repairPermissions()
+        switch VerqodUpdateMarker.startupMode(status: marker.status(), helper: marker.helperActivity(),
                                               candidateRequested: arguments.contains("--verqod-ready-socket")) {
         case .normal: result = .normal
         case .blocked: result = .mustQuit
@@ -105,7 +106,8 @@ public final class VerqodUpdater: ObservableObject {
                     launched = .normal
                     return true
                 }
-                if !marker.helperIsActive() { break }
+                // The helper may have finished between the two looks.
+                if !marker.helperIsActive(), marker.status() != .clear { break }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
@@ -151,7 +153,8 @@ public final class VerqodUpdater: ObservableObject {
     }
 
     /// Stops an installation that has not been handed over yet. The updater
-    /// returns to idle only after the helper is proved to have stopped.
+    /// returns to idle only after the helper is proved to have stopped, which can
+    /// take some minutes while the helper is checking the new version.
     public func cancel() {
         guard phase.canCancel else { return }
         phase = .cancelling
@@ -166,47 +169,48 @@ public final class VerqodUpdater: ObservableObject {
         case .repairRequired: throw report(.protectionNeedsRepair)
         case .unavailable: throw report(.protectionUnavailable)
         }
-        let start: UpdaterStart
-        do { start = try await engine.prepare(offer) } catch { throw report(Task.isCancelled ? .cancelled : .failed) }
-        guard !Task.isCancelled else { throw report(.cancelled) }
+        let update: PreparedUpdate
+        do { update = try await engine.prepare(offer) } catch { throw report(Task.isCancelled ? .cancelled : .failed) }
+        guard !Task.isCancelled else { update.discard(); throw report(.cancelled) }
 
-        let transaction = UUID()
-        do {
-            try prepareMarker()
-            guard try marker.begin(transaction: transaction) else { throw Problem.failed }
-        } catch {
-            // Another copy may own the marker, so leave it alone.
-            throw report(.failed)
-        }
         advance(.finishingWork)
         guard let ticket = await gate.drain(timeoutMilliseconds: 15_000) else {
-            throw await abandon(transaction, because: Task.isCancelled ? .cancelled : .workDidNotFinish)
+            update.discard()
+            throw report(Task.isCancelled ? .cancelled : .workDidNotFinish)
         }
-        guard !Task.isCancelled, await save(), !Task.isCancelled else {
-            let reason: Problem = Task.isCancelled ? .cancelled : .couldNotSave
+        let transaction = UUID()
+        do {
+            guard !Task.isCancelled else { throw Problem.cancelled }
+            guard await save() else { throw Problem.couldNotSave }
+            guard !Task.isCancelled else { throw Problem.cancelled }
+            // As late as possible: a crash before this line leaves no trace of the attempt.
+            try prepareMarker()
+            guard try marker.begin(transaction: transaction) else { throw Problem.failed } // another copy's update
+        } catch {
             _ = gate.cancel(ticket)
-            throw await abandon(transaction, because: reason)
+            update.discard()
+            throw report(error as? Problem ?? .failed)
         }
         advance(.verifying)
         let pending: any UpdaterHandoff
-        do { pending = try await start(gate, ticket, transaction) } catch {
-            throw await abandon(transaction, because: Task.isCancelled ? .cancelled : .failed)
+        do { pending = try await update.start(gate, ticket, transaction) } catch {
+            throw await abandon(transaction, update, because: Task.isCancelled ? .cancelled : .failed)
         }
         handoff = pending
         guard !Task.isCancelled else {
             guard await stop(pending) else { enterRecovery(); throw report(.outcomeUnknown) }
-            throw await abandon(transaction, because: .cancelled)
+            throw await abandon(transaction, update, because: .cancelled)
         }
         do { try pending.releaseForHostExit() } catch {
             guard await stop(pending) else { enterRecovery(); throw report(.outcomeUnknown) }
-            throw await abandon(transaction, because: .failed)
+            throw await abandon(transaction, update, because: .failed)
         }
         phase = .restarting
         engine.quit()
         // Still here: something kept the app open. Stop our own helper, or leave everything closed.
         try? await Task.detached { try await Task.sleep(nanoseconds: 5_000_000_000) }.value
         guard await stop(pending) else { enterRecovery(); throw report(.outcomeUnknown) }
-        throw await abandon(transaction, because: .workDidNotFinish)
+        throw await abandon(transaction, update, because: .workDidNotFinish)
     }
 
     private func stop(_ pending: any UpdaterHandoff) async -> Bool {
@@ -217,12 +221,12 @@ public final class VerqodUpdater: ObservableObject {
 
     /// The marker goes only if the gate is open again, which the engine allows
     /// only after a proved stop, and no helper is running.
-    private func abandon(_ transaction: UUID, because reason: Problem) async -> Problem {
+    private func abandon(_ transaction: UUID, _ update: PreparedUpdate, because reason: Problem) async -> Problem {
         if let permit = gate.admit() {
             gate.finish(permit)
             let marker = marker
             let cleared = await Task.detached { !marker.helperIsActive() && (try? marker.finish(transaction: transaction)) == true }.value
-            if cleared { return report(reason) }
+            if cleared { update.discard(); return report(reason) }
         }
         enterRecovery()
         return report(.outcomeUnknown)
@@ -233,7 +237,10 @@ public final class VerqodUpdater: ObservableObject {
     /// Opens the app's work again although an update was not finished. Updates
     /// stay off, and the next launch returns to recovery.
     public func continueWithoutFinishing() -> Bool {
-        guard launched == .recovery, let ticket = launchTicket, let lease = try? marker.claimHostAccess(), gate.cancel(ticket) else { return false }
+        guard launched == .recovery, let ticket = launchTicket else { return false }
+        let lease = try? marker.claimHostAccess()
+        // Without a usable marker folder no helper can start either, so there is nothing to hold off.
+        guard lease != nil || marker.helperActivity() == .unavailable, gate.cancel(ticket) else { return false }
         hostAccess = lease
         launchTicket = nil
         return true
@@ -283,7 +290,12 @@ protocol UpdaterHandoff: Sendable {
 }
 extension VerqodHostHandoff: UpdaterHandoff {}
 
-typealias UpdaterStart = @Sendable (UpdateAdmissionGate, UpdateAdmissionGate.Drain, UUID) async throws -> any UpdaterHandoff
+/// A downloaded and verified update.
+struct PreparedUpdate: Sendable {
+    let start: @Sendable (UpdateAdmissionGate, UpdateAdmissionGate.Drain, UUID) async throws -> any UpdaterHandoff
+    /// Deletes the download. Only when no helper is using it.
+    let discard: @Sendable () -> Void
+}
 
 /// The parts that need a signed app, so the order of steps can be tested without one.
 protocol UpdaterEngine: Sendable {
@@ -291,7 +303,7 @@ protocol UpdaterEngine: Sendable {
     func checkpointStatus() async throws -> VerqodCheckpointStatus
     func perform(_ operation: VerqodCheckpointOperation) async throws
     func manualReason() -> String?
-    func prepare(_ offer: VerqodUpdateOffer) async throws -> UpdaterStart
+    func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate
     func confirmRecovery(_ transaction: UUID) async throws
     func confirmRecovery(caseID: UUID, markerDigest: Data) async throws
     func reportLaunch() async throws
@@ -311,11 +323,11 @@ private struct LiveEngine: UpdaterEngine {
         if case .manual(_, let reason) = client.preflight() { return reason }
         return nil
     }
-    func prepare(_ offer: VerqodUpdateOffer) async throws -> UpdaterStart {
+    func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate {
         let prepared = try await client.prepare(offer)
-        return { gate, ticket, transaction in
+        return PreparedUpdate(start: { gate, ticket, transaction in
             try await Task.detached { try client.start(prepared, gate: gate, drain: ticket, transaction: transaction) }.value
-        }
+        }, discard: { prepared.discard() })
     }
     func confirmRecovery(_ transaction: UUID) async throws {
         try await client.confirmManualRecovery(transaction: transaction, evidence: client.fetchCheckpointEvidence())

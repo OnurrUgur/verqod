@@ -149,7 +149,7 @@ swift run verqod authorize --product com.example.MyApp --root-key /Volumes/Offli
 swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key ~/keys/release --feed feed
 ```
 
-Upload `authorization.json` and `manifest.json` together, and keep the `history` folder. Run `sign` again for the same archive before the 30 days end. Key files are not encrypted, so store them where only you can read them.
+`authorize` prepares the authorization; `sign` writes both feed files. Upload `authorization.json` and `manifest.json` together. Keep the `history` folder safe: it decides the next numbers and stops a release that installed apps would refuse. Run `sign` again for the same archive before the 30 days end. Key files are not encrypted, so store them where only you can read them.
 
 ### Use it with an AI coding agent
 
@@ -190,7 +190,7 @@ Consider Verqod if you want to study, test or help shape a small rootless update
 | Intel Macs, automatic installation | **Not tested yet** |
 | Production app | **None yet** |
 
-The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used the 0.2.0 sources. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. Fixes from a last review came after it and are covered by unit tests only. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 

@@ -10,8 +10,8 @@ verqod: tools for apps that update with Verqod
   verqod seal <App.app> --plan verqod.json --identity <certificate name>
               --helper-profile <file> --output <folder>
               [--entitlements <file>] [--keychain <file>] [--helper <program>]
-  verqod doctor <App.app>
-  verqod pack <App.app> --output <folder>
+  verqod doctor <App.app> [--own-loader]
+  verqod pack <App.app> --output <folder> [--own-loader]
   verqod keygen --output <file>
   verqod authorize --product <bundle id> --root-key <file>
                    --release-public-key <base64> --feed <folder> [--days 90]
@@ -26,6 +26,7 @@ seal       puts the ready-made helper and the configuration into a copy of
            runs doctor. Notarize and staple the result.
 doctor     says what is missing before Verqod can update the app. It changes
            nothing. Checks it could not make are listed as "not checked".
+           --own-loader is for apps with their own helper program.
 pack       writes the update archive of a signed app, after unpacking it to a
            temporary folder and running doctor on that copy. Notarize and
            staple the app before you pack it.
@@ -56,6 +57,8 @@ if arguments.isEmpty || ["help", "--help", "-h"].contains(arguments[0]) {
 let command = arguments.removeFirst()
 let json = arguments.contains("--json")
 arguments.removeAll { $0 == "--json" }
+let ownLoader = ["doctor", "pack"].contains(command) && arguments.contains("--own-loader")
+if ownLoader { arguments.removeAll { $0 == "--own-loader" } }
 
 
 /// Takes `--name value` out of the arguments. Unknown options are an error later.
@@ -100,7 +103,7 @@ func show(_ report: DiagnosticReport) {
 do {
     switch command {
     case "doctor":
-        let report = IntegrationDiagnostics.inspect(app: onlyArgument())
+        let report = IntegrationDiagnostics.inspect(app: onlyArgument(), ownLoader: ownLoader)
         show(report)
         exit(report.hasFailure ? 1 : 0)
     case "init":
@@ -128,7 +131,7 @@ do {
         show(try AppSealer.seal(app: app, plan: plan, helper: helper, signing: signing, output: output.appendingPathComponent(app.lastPathComponent)))
     case "pack":
         let output = required("--output")
-        let update = try UpdatePackager.pack(app: onlyArgument(), into: file(output))
+        let update = try UpdatePackager.pack(app: onlyArgument(), into: file(output), ownLoader: ownLoader)
         if json { printJSON(update) } else {
             print("""
             Wrote \(update.file) for version \(update.version) (build \(update.build)).
@@ -156,8 +159,8 @@ do {
             signed = try FeedSigner.sign(archive: onlyArgument(), releaseKey: file(key), days: length, feed: feed)
         }
         if json { printJSON(signed) } else {
-            print("Signed \(signed.file): epoch \(signed.epoch), sequence \(signed.sequence), valid until \(signed.expires).")
-            if command == "authorize" { print("Sign the current archive again before you publish the feed. Both files belong together.") }
+            print("Signed \(command == "authorize" ? "an authorization" : signed.file): epoch \(signed.epoch), sequence \(signed.sequence), valid until \(signed.expires).")
+            if command == "authorize" { print("It takes effect with the next verqod sign, which writes both feed files. Run that now.") }
         }
     default: stop(usage)
     }
