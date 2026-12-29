@@ -4,6 +4,9 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 
 ## [Unreleased]
 
+- New command line tool, `verqod doctor <App.app>`: explains offline what is missing before Verqod can update an app. It changes nothing and needs no keys.
+- An isolated Keynod test build updated itself over the internet, with the archive on GitHub Releases and the signed metadata on a separate HTTPS host.
+
 ## [0.1.2] - 2026-12-29
 
 - An update is refused when the new version has no sealed configuration, or raises its epoch or sequence floor above what the authorization installing it allows.
