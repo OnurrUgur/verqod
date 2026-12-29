@@ -51,6 +51,7 @@ public struct VerqodUpdateMarker: Sendable {
     private static let marker = "verqod-update.pending"
     private static let lockFile = "verqod-update.lock"
     private static let helperLock = "verqod-helper.active"
+    private static let firstTry = "verqod-update.tried"
 
     public final class Lease: @unchecked Sendable {
         private let fd: Int32
@@ -307,7 +308,37 @@ public struct VerqodUpdateMarker: Sendable {
         defer{withExtendedLifetime(markerLease){}}
         guard case .pending(let current)=observeMarker(dir),claim.matches(current) else{return false}
         guard unlinkat(dir,Self.marker,0)==0,fsync(dir)==0 else{throw Failure()}
+        _=unlinkat(dir,Self.firstTry,0)
         return true
+    }
+    /// True once for each update: before an unconfirmed version gets its try.
+    func recordFirstTry(_ claim:RecoveryClaim)->Bool {
+        let dir=openDirectory()
+        guard dir>=0 else{return false}
+        defer{close(dir)}
+        let text=Data(claim.transaction.uuidString.utf8)
+        let old=openat(dir,Self.firstTry,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+        if old>=0 {
+            defer{close(old)}
+            var buffer=[UInt8](repeating:0,count:37)
+            let count=buffer.withUnsafeMutableBytes{Darwin.read(old,$0.baseAddress!,$0.count)}
+            // Only a complete note about another update may be replaced.
+            guard regularFile(old),count==36,let id=UUID(uuidString:String(decoding:buffer.prefix(36),as:UTF8.self)),id != claim.transaction,
+                  unlinkat(dir,Self.firstTry,0)==0 else{return false}
+        }else if errno != ENOENT{return false}
+        let new=openat(dir,Self.firstTry,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0o600)
+        guard new>=0 else{return false}
+        defer{close(new)}
+        return text.withUnsafeBytes{Darwin.write(new,$0.baseAddress!,$0.count)}==text.count && fsync(new)==0 && fsync(dir)==0
+    }
+    /// Keeps helpers away while no update is under way. Fails if one is.
+    func claimIdle()throws->Lease {
+        let dir=openDirectory()
+        guard dir>=0 else{throw Failure()}
+        defer{close(dir)}
+        let lease=try lock(dir,name:Self.helperLock,how:LOCK_EX)
+        guard readStatus(dir) == .clear else{throw Failure()}
+        return lease
     }
 
     /// Lets people use the app while an unfinished update stays unresolved. It

@@ -162,8 +162,12 @@ struct ProtectedAnchorCoordinator {
                 guard errno==ENOENT else{return .unavailable}
                 return stored==nil ? .unprovisioned:.repairRequired
             }
-            guard node.st_mode&S_IFMT==S_IFDIR,node.st_uid==geteuid(),node.st_mode&0o7777==0o700,
-                  let stored else{return .unavailable}
+            guard node.st_mode&S_IFMT==S_IFDIR,node.st_uid==geteuid(),node.st_mode&0o7777==0o700 else{return .unavailable}
+            guard let stored else {
+                // Keychain items of this kind stay on one Mac. A folder that
+                // came from another Mac needs setup again, like a new install.
+                return (try? store.withLock{try carriedFloor($0)}) == nil ? .unavailable:.unprovisioned
+            }
             _=try ProtectedAnchorSnapshot.load(stored)
             let lock=store.directory.appendingPathComponent("checkpoint.lock")
             if lstat(lock.path,&node) != 0 {return errno==ENOENT ? .repairRequired:.unavailable}
@@ -256,6 +260,38 @@ struct ProtectedAnchorCoordinator {
         let proof=try authority.verify(envelope:authorization,now:now,previous:nil)
         _=try proof.activePolicy(checkpoint:.firstUse,policy:policy)
         guard try backend.read()==nil else{throw UpdateError.checkpointUnavailable}
+    }
+    /// Signed evidence from the Mac this folder was copied from. It can only
+    /// raise what a first setup would accept, never lower it.
+    private func carriedFloor(_ dir:Int32)throws->ProtectedAnchorSnapshot {
+        try AnchorReconciler.verify(evidence:readEvidence(dir),authority:authority,policy:policy)
+    }
+    /// First setup on a Mac to which the app's folder was copied. The feed must
+    /// be current and at least as new as the copied evidence. Without that
+    /// folder the same user could run a plain first setup, so this adds no way
+    /// around the protection; it only refuses more.
+    func provisionAfterMigration(authorization:Data,manifest:Data,now:Int64)throws {
+        try store.withLock { dir in
+            guard try backend.read()==nil else{throw UpdateError.checkpointUnavailable}
+            let floor=try carriedFloor(dir)
+            let effective=max(now,floor.timeFloor)
+            guard floor.timeFloor<=now+300 else{throw UpdateError.invalidValidity}
+            let grant=try authority.verify(envelope:authorization,now:effective,previous:nil)
+            _=try grant.verifyRelease(envelope:manifest,now:effective,checkpoint:.firstUse,policy:policy)
+            let live=SignedAnchorEvidence(authorizationEnvelope:authorization,manifestEnvelope:manifest)
+            switch try AnchorReconciler.reconcile(protected:floor.bytes(),evidence:live,authority:authority,policy:policy) {
+            case .ready,.promote:break
+            case .blocked,.unprovisioned:throw UpdateError.replayedManifest
+            }
+            let verified=try AnchorReconciler.verify(evidence:live,authority:authority,policy:policy)
+            let snapshot=try verified.withTimeFloor(max(verified.timeFloor,effective)).bytes()
+            // Protected first. If this stops before the file is written, the
+            // older file no longer matches and the user is asked to repair it.
+            try backend.replace(expected:nil,with:snapshot)
+            try confirm(snapshot)
+            try store.writeBytes(bytes(live),dir:dir,maximum:Self.limit)
+            try confirm(snapshot)
+        }
     }
     /// Production first use commits authenticated protected state before
     /// creating Anchor/lock on disk. A crash after the protected CAS can

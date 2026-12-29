@@ -23,13 +23,17 @@ public enum VerqodHelperRuntime {
     /// a fallback when normal update state is missing. Dedicated signed helper
     /// identity is required; root authorization is independently verified.
     static func provisionInitialCheckpoint(configuration:VerqodConfiguration,anchorDirectory:URL,
-                                                  authorization:Data)throws {
+                                                  authorization:Data,manifest:Data)throws {
         let anchor=try coordinator(configuration:configuration,directory:anchorDirectory)
         guard anchor.status() == .unprovisioned else{throw UpdateError.checkpointUnavailable}
         let now=Int64(Date().timeIntervalSince1970)
         // Authenticate and persist protected first-use state before creating
         // Anchor/lock; interruption after CAS remains explicitly resumable.
-        try anchor.provisionProtectedFirst(authorization:authorization,now:now)
+        if FileManager.default.fileExists(atPath:anchorDirectory.path) {
+            try anchor.provisionAfterMigration(authorization:authorization,manifest:manifest,now:now)
+        }else{
+            try anchor.provisionProtectedFirst(authorization:authorization,now:now)
+        }
     }
     public static func checkpointStatus(configuration:VerqodConfiguration,anchorDirectory:URL)->VerqodCheckpointStatus {
         (try? coordinator(configuration:configuration,directory:anchorDirectory).status()) ?? .unavailable
@@ -159,7 +163,7 @@ public enum VerqodHelperRuntime {
                         }
                     }
                     switch operation {
-                    case .provision:try provisionInitialCheckpoint(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization)
+                    case .provision:try provisionInitialCheckpoint(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization,manifest:raw.manifest)
                     case .resumeProvisioning:try resumeInitialCheckpoint(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization)
                     case .repairEvidence:try repairCheckpointEvidence(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization,manifest:raw.manifest)
                     case .confirmManualRecovery,.confirmMalformedMarkerRecovery:throw UpdateError.invalidTransition
