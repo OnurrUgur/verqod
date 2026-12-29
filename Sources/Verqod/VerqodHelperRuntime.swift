@@ -256,7 +256,7 @@ public enum VerqodHelperRuntime {
             // that branch even if the helper has not received a socket.
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:transaction,readinessSocket:listener.path)
             do {
-                let readyFD=try listener.accept(timeoutMilliseconds:150_000)
+                let readyFD=try listener.accept(timeoutMilliseconds:300_000)
                 defer{close(readyFD)}
                 let receipt=try CandidateReadinessChallenge(transaction:transaction,releaseDigest:staged.authenticatedReleaseDigest)
                     .authenticate(fd:readyFD,launched:launched,staged:staged)
@@ -285,7 +285,7 @@ public enum VerqodHelperRuntime {
             let listener=try LocalUpdateSocket.Listener()
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:install.transaction,
                 readinessSocket:listener.path,role:.prior)
-            let fd=try listener.accept(timeoutMilliseconds:150_000)
+            let fd=try listener.accept(timeoutMilliseconds:300_000)
             defer{close(fd)}
             let receipt=try CandidateReadinessChallenge(transaction:install.transaction,releaseDigest:staged.authenticatedReleaseDigest)
                 .authenticate(fd:fd,launched:launched,staged:staged,role:.prior)
@@ -327,7 +327,7 @@ public enum VerqodCandidateStartup {
             try CandidateReadinessChallenge.respondAfterApplicationReady(fd:fd)
             // Keep the exact authenticated peer live during commit. A
             // timeout/close is not a result or authorization to modify data.
-            let deadline=DispatchTime.now().uptimeNanoseconds+150_000_000_000
+            let deadline=DispatchTime.now().uptimeNanoseconds+600_000_000_000
             while DispatchTime.now().uptimeNanoseconds<deadline {
                 var p=pollfd(fd:fd,events:Int16(POLLIN|POLLHUP),revents:0)
                 let status=poll(&p,1,100)

@@ -128,22 +128,34 @@ final class InterruptedUpdateTests: XCTestCase {
         let copy = folder.appendingPathComponent("Downloads/Demo.app")
         try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
         func openCopy(_ codeID: String) -> InterruptedUpdate.Outcome { InterruptedUpdate(marker: marker, application: copy) { codeID }.resolve() }
-        try marker.noteTarget(app, transaction: transaction)
+        XCTAssertTrue(try marker.begin(transaction: transaction, application: app))
         try interrupt(at: .swapped)
         assertUnresolved(openCopy(old), "an old copy in Downloads")
         XCTAssertTrue(FileManager.default.fileExists(atPath: journalFolder.path))
         // The updated copy itself still decides, and so does the last copy that is left.
         assertFinished(open(new, alreadyHealthy: true), .finishedUpdate, "the updated copy")
-        try marker.noteTarget(app, transaction: transaction)
+        XCTAssertTrue(try marker.begin(transaction: transaction, application: app))
         try interrupt(at: .swapped)
         try FileManager.default.removeItem(at: app)
         assertFinished(openCopy(old), .keptPreviousVersion, "the updated copy was deleted")
         // A note about an older update says nothing about this one.
-        try marker.noteTarget(app, transaction: UUID())
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let earlier = UUID()
+        XCTAssertTrue(try marker.begin(transaction: earlier, application: app)); XCTAssertTrue(try marker.finish(transaction: earlier))
         try interrupt(at: nil)
-        XCTAssertFalse(marker.belongsToAnotherCopy(than: copy, transaction: transaction))
+        XCTAssertNil(marker.otherCopy(than: copy, transaction: transaction))
         assertFinished(openCopy(old), .keptPreviousVersion, "old note")
+        // The same bundle through a link, and a disk that is not connected.
+        let link = folder.appendingPathComponent("Link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app.deletingLastPathComponent())
+        XCTAssertTrue(try marker.begin(transaction: transaction, application: link.appendingPathComponent("Demo.app")))
+        XCTAssertNil(marker.otherCopy(than: app, transaction: transaction))
+        XCTAssertNotNil(marker.otherCopy(than: copy, transaction: transaction))
+        XCTAssertTrue(try marker.finish(transaction: transaction))
+        let missing = "/Volumes/verqod-test-\(UUID().uuidString)/Demo.app"
+        XCTAssertTrue(try marker.begin(transaction: transaction, application: URL(fileURLWithPath: missing)))
+        XCTAssertEqual(marker.otherCopy(than: copy, transaction: transaction), missing)
+        assertUnresolved(openCopy(old), "the updated copy may still be on that disk")
     }
 
     // MARK: Leftovers
