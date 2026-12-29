@@ -92,7 +92,18 @@ case .mustQuit: exit(0)                    // the app is being replaced right no
 
 `launch()` also clears up an update that was interrupted. If `repair` is set afterwards, tell the user in one sentence: either the previous version was kept, or the update was finished. `.confirming` can therefore also follow a launch by hand.
 
-Later, from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. When you use the ready-made parts, `verqod doctor` fails if they could not load your configuration; `--own-loader` is only for apps with their own helper program. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
+The simplest user interface is the ready-made window. Add the `VerqodUI` product, then:
+
+```swift
+import VerqodUI
+
+let updates = VerqodUpdateWindow(updater: updater!) { await store.saveAndReadBack() }
+updates.checkForUpdates()                 // from "Check for Updates…"
+updates.checkDaily()                      // optional
+updates.showRecovery { startApp() }       // for .recovery
+```
+
+To draw your own: from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. When you use the ready-made parts, `verqod doctor` fails if they could not load your configuration; `--own-loader` is only for apps with their own helper program. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
 
 ## Raise security floors safely
 
