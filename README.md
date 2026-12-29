@@ -167,6 +167,7 @@ Consider Verqod if you want to study, test or help shape a small rootless update
 | Signed and notarized test apps | On 29 December 2026, a failed update restored the previous version and a good update was committed, on one Apple silicon Mac |
 | Keynod integration | On 29 December 2026, an isolated, signed and notarized test build of Keynod updated itself and kept its synthetic vault entry unchanged |
 | Real HTTPS update feed | On 29 December 2026, a signed and notarized Keynod test build found, downloaded and installed an update from GitHub Releases, with its metadata on a separate HTTPS host |
+| Ready-made helper (`VerqodStockHelper`) | Unit tests only; **not tried in a signed app yet** |
 | Intel Macs, automatic installation | **Not tested yet** |
 | Production app | **None yet** |
 

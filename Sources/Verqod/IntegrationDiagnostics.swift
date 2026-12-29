@@ -296,6 +296,11 @@ private struct Run {
                 fix: "Write them from the values the app is built and signed with.")
         }
 
+        if (try? DownloadSpec(endpoint: text("ManualDownloadURL"), maximumBytes: 1, expectedBytes: nil, redirectHosts: [])) == nil {
+            add("config.manual_url", .warning, "ManualDownloadURL is missing or not a plain https address.",
+                fix: "Add the page where people can download the app by hand. The ready-made helper and configuration loader need it.")
+        }
+
         if let root = Data(base64Encoded: text("RootPublicKey")),
            (try? RootKeyAuthority(product: bundleID, rootPublicKey: root, minimumEpoch: 1, minimumSequence: 1)) != nil {
             add("config.root_key", .pass, "The root public key is readable.")
