@@ -1,12 +1,12 @@
 # Security policy
 
-Verqod is a developer preview. Do not use it for production updates yet.
+Verqod 1.0 is new. It has had no independent audit, and no app in public use updates itself with it yet. Test it with your own app and keep offering a manual download.
 
 ## Report a vulnerability
 
 Use [private vulnerability reporting](https://github.com/OnurrUgur/verqod/security/advisories/new) on GitHub. Please do not open a public issue. Include the version, the macOS version and a minimal reproduction with synthetic data. Never send live credentials or private signing keys.
 
-Fixes are made on the latest 0.x release only.
+Fixes are made on the latest release only.
 
 ## Threat model
 
@@ -42,4 +42,4 @@ Before raising the epoch or sequence floor in a new release, publish an authoriz
 - The protected checkpoint belongs to one Mac and does not move to a new one. When the app's Verqod folder arrives without its Keychain item, the user can set up protection again. The helper then asks for the user's approval and refuses a feed older than the signed evidence in that folder. Someone who can delete the folder can get an ordinary first setup instead, so this protects against mistakes and old feeds, not against a process running as the same user.
 - After an update, the previous app stays next to the new one in a hidden folder, renamed so that it does not open as an app. `VerqodUpdater` deletes it at a later normal launch, and only a private folder that belongs to the same app.
 - A process running as the same user could modify an app bundle between the last check and the swap. Verqod checks again after the swap and restores the previous app when it can still verify it.
-- The signed end-to-end tests were run by hand on one Mac with test apps. One of them used a real HTTPS feed. Intel Macs and a production app have not been tested. There has been no independent audit.
+- The signed end-to-end tests were run by hand on one Apple silicon Mac with test apps, some of them with a real HTTPS feed and one under Rosetta. No update has been installed on a real Intel Mac or in an app in public use. There has been no independent audit.

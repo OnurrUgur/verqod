@@ -20,7 +20,7 @@ Verqod is compiled into your app, so it does not update itself. You choose a ver
 ## What the numbers mean
 
 - `0.x`: a new middle number may change the API. A new last number does not.
-- From 1.0 on, only a new first number may break your code.
+- From 1.0 on, only a new first number may break your code. One exception: an enum such as `VerqodUpdater.Problem` can get a new case with a new middle number, so give every `switch` over a Verqod enum a `default`.
 - A published version never changes. A bad one is marked in the changelog and replaced by a new number.
 
 ## Steps for every upgrade
@@ -35,9 +35,9 @@ Never lower a security floor, and keep the values listed under [Raise security f
 
 ## Versions
 
-### Unreleased
+### 1.0.0
 
-From 0.2.0: a thin app changes nothing. To use what is new, publish **two releases in this order**:
+From 0.2.0: an app built for one kind of processor changes nothing. To use what is new, publish **two releases in this order**:
 
 1. Your app in its present shape, built with the new Verqod version.
 2. The universal app, or the app with frameworks, more programs, more than 64 MiB or the new file names.

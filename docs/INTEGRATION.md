@@ -1,4 +1,4 @@
-# Integrate Verqod into a macOS Swift app (preview)
+# Integrate Verqod into a macOS Swift app
 
 Verqod is a native Swift package for explicit, rootless macOS application updates. It is not a hosted update service, an MCP server, an application installer you can deploy unchanged, or a replacement for Apple signing and notarization.
 
@@ -18,7 +18,7 @@ With your own Swift package, pin an exact version:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.2.0")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "1.0.0")
 ],
 targets: [
     .executableTarget(
@@ -39,7 +39,7 @@ In Xcode, use **File → Add Package Dependencies**, enter `https://github.com/O
 5. At candidate startup, prove real application health, not merely process existence, before reporting readiness; use the protected transaction/recovery state. Never silently reset a missing checkpoint or retry an ambiguous installation. Preserve protected recovery evidence; a future signed thin recovery artifact must match the actual installed build and verified current metadata, unlike an ordinary manual universal DMG.
 6. Test a freshly built/signed dummy app from a clean checkout, including denial, profile mismatch, unsupported architecture, crash recovery, healthy restart and safe rollback. The first automatic path is for a supported native architecture; the Keynod integration plans arm64 first and retains its manual universal DMG.
 
-The library is a preview. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
+Verqod is new, and no app in public use updates itself with it yet. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
 
 ## Seal the configuration
 

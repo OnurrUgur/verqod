@@ -1,8 +1,12 @@
 # Changelog
 
-This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may break the API.
+This project uses [Semantic Versioning](https://semver.org/). From 1.0 on, only a new first number may break your code.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-30
+
+The API is stable from here on. Not tried yet: an automatic installation on a real Intel Mac, and an app in public use. See [what has been tested](README.md#what-has-been-tested).
 
 - Universal apps (Apple silicon and Intel in one app) can be sealed, packed and installed. The helper must be built for the same processors as the app, and both halves of each must pass every check.
 - `Contents/MacOS` may hold more than one program, when each is signed by the same team with the hardened runtime.
@@ -53,7 +57,8 @@ First public developer preview. Not for production updates.
 - A new release may raise its security floors (epoch, sequence, launchable build) but never lower them.
 - Offline verifier example.
 
-[Unreleased]: https://github.com/OnurrUgur/verqod/compare/0.2.0...HEAD
+[Unreleased]: https://github.com/OnurrUgur/verqod/compare/1.0.0...HEAD
+[1.0.0]: https://github.com/OnurrUgur/verqod/compare/0.2.0...1.0.0
 [0.2.0]: https://github.com/OnurrUgur/verqod/compare/0.1.2...0.2.0
 [0.1.2]: https://github.com/OnurrUgur/verqod/compare/0.1.1...0.1.2
 [0.1.1]: https://github.com/OnurrUgur/verqod/releases/tag/0.1.1

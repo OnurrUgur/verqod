@@ -19,4 +19,4 @@ host, refusal/denial, healthy startup, crash and rollback; report exact
 commands, evidence and any unverified production requirements.
 ```
 
-The same prompt works in Claude Code, Codex, Cursor or Antigravity. You do not need a separate Verqod MCP connector. Verqod is a preview: treat the result as an experiment, not a production updater.
+The same prompt works in Claude Code, Codex, Cursor or Antigravity. You do not need a separate Verqod MCP connector. Verqod is new: test the result with a signed build of your own app before you publish it.

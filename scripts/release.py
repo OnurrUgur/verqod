@@ -65,10 +65,11 @@ def main():
     if "--publish" not in sys.argv:
         print("\nChecked only. Add --publish to release it.")
         return
-    notes = ("Developer preview. **Not for production updates yet.**\n\n" + section[1].strip() +
+    preview = version.startswith("0.")
+    notes = (("Developer preview. **Not for production updates yet.**\n\n" if preview else "") + section[1].strip() +
              "\n\n## Upgrading\n\n" + upgrade[1].strip() + f'\n\n```swift\n.package(url: "https://github.com/{REPO}.git", exact: "{version}")\n```')
-    print(run("gh", "release", "create", version, "-R", REPO, "--target", commit, "--prerelease",
-              "--title", f"Verqod {version} (developer preview)", "--notes", notes))
+    print(run("gh", "release", "create", version, "-R", REPO, "--target", commit, *(["--prerelease"] if preview else ["--latest"]),
+              "--title", f"Verqod {version}" + (" (developer preview)" if preview else ""), "--notes", notes))
     tagged = run("git", "ls-remote", "origin", f"refs/tags/{version}").split()
     refuse_unless(tagged and tagged[0] == commit, f"tag {version} doesn't point to {commit}; correct the release notes now")
 
