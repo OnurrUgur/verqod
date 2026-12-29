@@ -42,4 +42,4 @@ Before raising the epoch or sequence floor in a new release, publish an authoriz
 - The protected checkpoint belongs to one Mac and does not move to a new one. If the app's Verqod folder arrives without its Keychain item, for example after a migration, automatic updates stay off and there is no built-in reset yet.
 - After an update, the previous app stays next to the new one in a hidden folder, renamed so that it does not open as an app. Verqod does not delete it.
 - A process running as the same user could modify an app bundle between the last check and the swap. Verqod checks again after the swap and restores the previous app when it can still verify it.
-- The signed end-to-end tests were run by hand on one Mac with test apps. A real HTTPS feed, Intel Macs and a production app have not been tested. There has been no independent audit.
+- The signed end-to-end tests were run by hand on one Mac with test apps. One of them used a real HTTPS feed. Intel Macs and a production app have not been tested. There has been no independent audit.

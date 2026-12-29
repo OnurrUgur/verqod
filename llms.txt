@@ -12,6 +12,10 @@ Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and no
 - [Security policy](https://github.com/OnurrUgur/verqod/blob/main/SECURITY.md): threat model and known limitations
 - [Changelog](https://github.com/OnurrUgur/verqod/blob/main/CHANGELOG.md)
 
+## Tools
+
+- `swift run verqod doctor <App.app>`: offline, read-only check of what an app still needs before Verqod can update it
+
 ## Example
 
 - [VerifierDemo](https://github.com/OnurrUgur/verqod/tree/main/Examples/VerifierDemo): offline verification of a signed toy release

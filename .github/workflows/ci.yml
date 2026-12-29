@@ -22,9 +22,25 @@ jobs:
         run: swift build -c release
       - name: Run independent synthetic consumer
         run: swift run --package-path Examples/VerifierDemo
+      - name: Run doctor on an app that can't update (must report problems)
+        run: |
+          code=0
+          swift run -c release verqod doctor /System/Applications/Calculator.app --json > report.json || code=$?
+          test "$code" = 1
+          python3 -c 'import json; r=json.load(open("report.json")); assert r["schema"] == 1 and any(f["id"] == "config.present" and f["status"] == "fail" for f in r["findings"])'
       - name: Reject third-party Swift package dependencies
         run: |
           swift package dump-package | python3 -c 'import json,sys; p=json.load(sys.stdin); sys.exit(0 if p["dependencies"] == [] else 1)'
+  # Unit tests only. Signed installation on an Intel Mac is still untested.
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run unit and protocol tests on Intel
+        run: swift test
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10

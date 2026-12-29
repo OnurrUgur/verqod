@@ -26,7 +26,7 @@ struct ValidatedArchive: Sendable {
 
 enum AARFixtureReader {
     private static let pat = ArchiveHeader.FieldKey("PAT"), typ = ArchiveHeader.FieldKey("TYP"), mod = ArchiveHeader.FieldKey("MOD"), dat = ArchiveHeader.FieldKey("DAT")
-    private static func validComponent(_ value: Substring) -> Bool {
+    static func validComponent(_ value: Substring) -> Bool {
         !value.isEmpty && value != "." && value != ".." && value.utf8.count <= 128 && value.utf8.last != 46 && value.utf8.last != 32 && value.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [32,45,46,95].contains($0)
         }

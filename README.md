@@ -93,6 +93,16 @@ func checkForUpdates(configuration: VerqodConfiguration) async throws {
 
 Adding the package is only the first step. A working updater also needs a separately signed helper app inside your app, your own signing keys and a hosted metadata feed. The [integration guide](docs/INTEGRATION.md) covers each part.
 
+### Check your app
+
+`verqod doctor` looks at a built app and says what is still missing:
+
+```sh
+swift run verqod doctor path/to/MyApp.app
+```
+
+It works offline, changes nothing and needs no keys. Add `--json` for scripts. It ends with the update engine's own verdict on the app and its helper, and lists what it could not check, such as notarization and your live feed.
+
 ### Use it with an AI coding agent
 
 Verqod is a Swift library, not an MCP server. Claude Code, Codex, Cursor and similar agents can work with it from a local checkout: give them the [ready-made integration prompt](docs/AI-INTEGRATION.md). [llms.txt](llms.txt) is a short index of the documentation for AI tools.
@@ -127,11 +137,11 @@ Consider Verqod if you want to study, test or help shape a small rootless update
 | Unit and protocol tests | Run on every pull request, without secrets |
 | Signed and notarized test apps | On 29 December 2026, a failed update restored the previous version and a good update was committed, on one Apple silicon Mac |
 | Keynod integration | On 29 December 2026, an isolated, signed and notarized test build of Keynod updated itself and kept its synthetic vault entry unchanged |
-| Real HTTPS update feed | **Not tested yet** |
+| Real HTTPS update feed | On 29 December 2026, a signed and notarized Keynod test build found, downloaded and installed an update from GitHub Releases, with its metadata on a separate HTTPS host |
 | Intel Macs, automatic installation | **Not tested yet** |
 | Production app | **None yet** |
 
-The signed tests ran by hand on a pre-release revision. The rules for security floors changed after that; unit tests cover the change, but the signed tests have not been repeated since. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on one Mac. The internet test used the 0.1.2 library sources. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 
