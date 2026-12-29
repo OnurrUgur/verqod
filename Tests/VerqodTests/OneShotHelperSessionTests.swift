@@ -52,6 +52,16 @@ final class OneShotHelperSessionTests:XCTestCase {
             XCTAssertFalse(accepts([key:"6"]),"mistyped \(key)")
         }
         XCTAssertFalse(accepts(["MinimumLaunchableBuild":UInt64(7)]),"floor above the candidate's own build")
+        // The authorization that installs a release must satisfy its floors.
+        func fits(epoch:UInt64,sequence:UInt64)->Bool {
+            NestedHelperIdentity.raisesOrKeepsFloors(["MinimumEpoch":UInt64(3),"MinimumSequence":UInt64(20),"MinimumLaunchableBuild":UInt64(5)],
+                expected:expected,candidateBuild:6,satisfiableFloors:(epoch:epoch,sequence:sequence))
+        }
+        XCTAssertTrue(fits(epoch:3,sequence:20))
+        XCTAssertFalse(fits(epoch:2,sequence:20))
+        XCTAssertFalse(fits(epoch:3,sequence:19))
+        XCTAssertFalse(NestedHelperIdentity.matchesSealedConfiguration(host:[:],helper:[:],policy:next,
+            helperIdentifier:helperID,expected:expected,required:true),"an update needs a sealed configuration")
         // Trust roots and origins stay exactly pinned.
         XCTAssertFalse(accepts(["RootPublicKey":Data(repeating:8,count:32).base64EncodedString()]))
         XCTAssertFalse(accepts(["MetadataOrigin":"https://other.example.org"]))

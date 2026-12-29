@@ -60,7 +60,7 @@ In Xcode, choose **File → Add Package Dependencies**, enter `https://github.co
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.0")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.1")
 ],
 targets: [
     .executableTarget(
@@ -131,12 +131,15 @@ Consider Verqod if you want to study, test or help shape a small rootless update
 | Intel Macs, automatic installation | **Not tested yet** |
 | Production app | **None yet** |
 
-The signed tests ran by hand on a pre-release revision. Version 0.1.0 also changes how a new release may raise its security floors; unit tests cover that change, but the signed tests have not been repeated since. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on a pre-release revision. The rules for security floors changed after that; unit tests cover the change, but the signed tests have not been repeated since. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 
 - Automatic installation works for single-architecture apps the current user can write to.
 - A release manifest is valid for at most 30 days and a root authorization for at most 90 days, so a real feed must be re-signed regularly.
+- Archives can hold only regular files and folders: up to 1,024 entries and 64 MiB. Symbolic links are refused, so apps with embedded frameworks in the standard layout do not work yet, and `Contents/MacOS` must hold exactly one file.
+- Each update keeps the previous app in a hidden folder next to the new one, and Verqod does not delete it.
+- Update protection does not move to a new Mac with Migration Assistant; automatic updates stay off there for now.
 - An update interrupted at the wrong moment can need explicit recovery with a signed copy of the app. Verqod never resets its protected state on its own.
 - The helper's provisioning profile is checked against the current date at run time, so an expired profile or signing certificate blocks updates until the user installs a new version manually.
 - Hosting the feed, managing keys and showing the update window are your app's job.

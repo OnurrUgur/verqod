@@ -49,6 +49,10 @@ struct VerifiedKeyAuthorization {
         self.authorization = authorization
     }
 
+    /// The highest epoch and sequence floors this grant itself satisfies.
+    var satisfiableFloors: (epoch: UInt64, sequence: UInt64) {
+        (authorization.epoch, authorization.minimumSequence)
+    }
     func contains(_ c: ManifestCheckpoint) -> Bool {
         c.product.utf8.elementsEqual(authorization.product.utf8) &&
         c.channel.utf8.elementsEqual(authorization.channel.utf8) &&

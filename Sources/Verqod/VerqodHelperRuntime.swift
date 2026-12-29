@@ -224,7 +224,7 @@ public enum VerqodHelperRuntime {
                     _=try NestedHelperIdentity.verify(inHost:candidate.stagedAppURL,
                         policy:configuration.hostPolicy.candidatePolicy(for:preview),helperName:configuration.helperName,
                         helperExecutable:configuration.helperExecutable,helperIdentifier:configuration.helperIdentifier,expectedConfiguration:configuration,
-                        requireSealedConfiguration:Bundle.main.object(forInfoDictionaryKey:"VerqodConfiguration") != nil)
+                        satisfiableFloors:grant.satisfiableFloors,requireSealedConfiguration:true)
                     guard candidate.authenticatedReleaseDigest==preview.authenticatedPayloadDigest,
                           candidate.prior.bundle.codeID==proof.codeID,candidate.prior.bundle.device==proof.device,
                           candidate.prior.bundle.inode==proof.inode else{throw UpdateError.invalidSignature}
