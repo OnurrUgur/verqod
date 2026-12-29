@@ -142,6 +142,10 @@ package enum FeedSigner {
             minimumSequence = config["MinimumSequence"] as? UInt64 ?? 0
             minimumLaunchableBuild = config["MinimumLaunchableBuild"] as? UInt64 ?? 0
         }
+        /// A value that is plain text in the app's configuration.
+        func text(_ key: String) -> String {
+            (try? JSONSerialization.jsonObject(with: Data((fixed[key] ?? "").utf8), options: .fragmentsAllowed)) as? String ?? ""
+        }
         /// What installed apps would refuse in `next`.
         func refusals(of next: Terms) -> [String] {
             var changed = Self.fixedKeys.filter { fixed[$0] != next.fixed[$0] }
@@ -152,7 +156,26 @@ package enum FeedSigner {
         }
     }
 
+    /// Signs the newest manifest again, with a later end. The archive is not
+    /// needed: its size and hash come from the manifest that is already signed.
+    package static func renew(releaseKey: URL, days: Int, feed: URL, now: Date = Date()) throws -> Signed {
+        guard (1...30).contains(days) else { throw FeedError.refused("A manifest lasts 1 to 30 days.") }
+        guard let terms = try lastTerms(feed), let rootKey = Data(base64Encoded: terms.text("RootPublicKey")), rootKey.count == 32,
+              let current = try? Data(contentsOf: feed.appendingPathComponent(authorizationName)),
+              let product = try? JSONDecoder().decode(KeyAuthorization.self, from: JSONDecoder().decode(SignedEnvelope.self, from: current).payload).product
+            else { throw FeedError.refused("There is no signed release to renew yet. Run verqod sign first.") }
+        let known = try grants(feed, authority: RootKeyAuthority(product: product, rootPublicKey: rootKey, minimumEpoch: 1, minimumSequence: 1))
+        guard let last = try lastManifest(feed, known: known.map(\.verified)) else { throw FeedError.refused("There is no signed release to renew yet. Run verqod sign first.") }
+        let app = SealedApp(product: product, version: last.version, minimumOS: last.minimumOS, releaseBase: terms.text("ReleaseBase"),
+                            assetPrefix: terms.text("AssetPrefix"), build: last.build, minimumEpoch: terms.minimumEpoch,
+                            minimumSequence: terms.minimumSequence, rootPublicKey: rootKey, terms: terms)
+        return try sign(size: last.assetSize, sha256: last.sha256, app: app, releaseKey: releaseKey, days: days, feed: feed, now: now)
+    }
+
     static func sign(file: PrivateFile, app: SealedApp, releaseKey: URL, days: Int, feed: URL, now: Date) throws -> Signed {
+        try sign(size: UInt64(file.size), sha256: file.sha256, app: app, releaseKey: releaseKey, days: days, feed: feed, now: now)
+    }
+    private static func sign(size: UInt64, sha256: String, app: SealedApp, releaseKey: URL, days: Int, feed: URL, now: Date) throws -> Signed {
         let key = try SigningKeyFile.load(releaseKey), time = Int64(now.timeIntervalSince1970)
         let authority = try RootKeyAuthority(product: app.product, rootPublicKey: app.rootPublicKey,
                                              minimumEpoch: app.minimumEpoch, minimumSequence: app.minimumSequence)
@@ -176,7 +199,6 @@ package enum FeedSigner {
                 throw FeedError.refused("Installed apps would refuse this release, because it changes: \(changed.joined(separator: ", ")). Seal the app with the earlier values. If the change is intended, offer it as a manual download and start a new feed folder for it.")
             }
         }
-        let sha256 = file.sha256
         if let previous {
             let order = (try StableVersion(previous.version), try StableVersion(app.version))
             if order.0 == order.1 || previous.build == app.build {
@@ -193,7 +215,7 @@ package enum FeedSigner {
         let payload = try ReleaseManifest(product: app.product, channel: "stable", version: app.version, build: app.build, sequence: sequence,
                                           issuedAt: time, expiresAt: expires, minimumOS: app.minimumOS,
                                           assetURL: app.releaseBase + "v" + app.version + "/" + app.assetPrefix + app.version + ".aar",
-                                          assetSize: UInt64(file.size), sha256: sha256).canonicalBytes()
+                                          assetSize: size, sha256: sha256).canonicalBytes()
         let signed = try SignedEnvelope(keyID: sha256Hex(key.publicKey.rawRepresentation), payload: payload,
                                         signature: key.signature(for: ReleaseManifest.signingBytes(payload))).canonicalBytes()
         // The same decision an installed older version will make.
@@ -204,7 +226,7 @@ package enum FeedSigner {
                              minimumSequence: max(app.minimumSequence, floor), checkpoint: checkpoint)
         }
         switch result {
-        case .available(let release): _ = try ArchiveIntegrity.verify(file, for: release, now: time)
+        case .available(let release): guard release.isFresh(at: time) else { throw FeedError.refused("The manifest would not be valid now.") }
         case .noInstallableUpdate where app.build == 1: break // the very first build has no older one to update
         default: throw FeedError.refused("Verqod's own verifier does not offer this manifest as an update.")
         }
@@ -314,5 +336,5 @@ package enum FeedSigner {
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { throw FeedError.refused("Another verqod command is using this feed.") }
         return handle
     }
-    private static func text(_ time: Int64) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(time))) }
+    static func text(_ time: Int64) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(time))) }
 }
