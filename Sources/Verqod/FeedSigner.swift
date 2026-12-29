@@ -113,8 +113,8 @@ package enum FeedSigner {
     /// Signs the manifest of one archive. Run it again for the same archive to renew it.
     package static func sign(archive: URL, releaseKey: URL, days: Int, feed: URL, now: Date = Date()) throws -> Signed {
         guard (1...30).contains(days) else { throw FeedError.refused("A manifest lasts 1 to 30 days.") }
-        guard let bytes = try? Data(contentsOf: archive) else { throw FeedError.refused("The archive can't be read.") }
-        return try sign(bytes: bytes, app: sealedApp(in: bytes), releaseKey: releaseKey, days: days, feed: feed, now: now)
+        guard let file = try? PrivateFile.copy(of: archive, maximum: ArchiveLimits.production.maximumTotalBytes) else { throw FeedError.refused("The archive can't be read.") }
+        return try sign(file: file, app: sealedApp(in: file), releaseKey: releaseKey, days: days, feed: feed, now: now)
     }
 
     /// What the archive says about itself, from the configuration sealed in the app.
@@ -152,7 +152,7 @@ package enum FeedSigner {
         }
     }
 
-    static func sign(bytes: Data, app: SealedApp, releaseKey: URL, days: Int, feed: URL, now: Date) throws -> Signed {
+    static func sign(file: PrivateFile, app: SealedApp, releaseKey: URL, days: Int, feed: URL, now: Date) throws -> Signed {
         let key = try SigningKeyFile.load(releaseKey), time = Int64(now.timeIntervalSince1970)
         let authority = try RootKeyAuthority(product: app.product, rootPublicKey: app.rootPublicKey,
                                              minimumEpoch: app.minimumEpoch, minimumSequence: app.minimumSequence)
@@ -176,7 +176,7 @@ package enum FeedSigner {
                 throw FeedError.refused("Installed apps would refuse this release, because it changes: \(changed.joined(separator: ", ")). Seal the app with the earlier values. If the change is intended, offer it as a manual download and start a new feed folder for it.")
             }
         }
-        let sha256 = sha256Hex(bytes)
+        let sha256 = file.sha256
         if let previous {
             let order = (try StableVersion(previous.version), try StableVersion(app.version))
             if order.0 == order.1 || previous.build == app.build {
@@ -193,7 +193,7 @@ package enum FeedSigner {
         let payload = try ReleaseManifest(product: app.product, channel: "stable", version: app.version, build: app.build, sequence: sequence,
                                           issuedAt: time, expiresAt: expires, minimumOS: app.minimumOS,
                                           assetURL: app.releaseBase + "v" + app.version + "/" + app.assetPrefix + app.version + ".aar",
-                                          assetSize: UInt64(bytes.count), sha256: sha256).canonicalBytes()
+                                          assetSize: UInt64(file.size), sha256: sha256).canonicalBytes()
         let signed = try SignedEnvelope(keyID: sha256Hex(key.publicKey.rawRepresentation), payload: payload,
                                         signature: key.signature(for: ReleaseManifest.signingBytes(payload))).canonicalBytes()
         // The same decision an installed older version will make.
@@ -204,7 +204,7 @@ package enum FeedSigner {
                              minimumSequence: max(app.minimumSequence, floor), checkpoint: checkpoint)
         }
         switch result {
-        case .available(let release): _ = try ArchiveIntegrity.verify(bytes, for: release, now: time)
+        case .available(let release): _ = try ArchiveIntegrity.verify(file, for: release, now: time)
         case .noInstallableUpdate where app.build == 1: break // the very first build has no older one to update
         default: throw FeedError.refused("Verqod's own verifier does not offer this manifest as an update.")
         }
@@ -220,9 +220,9 @@ package enum FeedSigner {
 
     // MARK: Reading
 
-    static func sealedApp(in bytes: Data) throws -> SealedApp {
-        guard let root = firstEntryName(bytes), let archive = try? UpdatePackager.readBack(bytes, root: root),
-              let info = archive.entries.first(where: { $0.components == [root, "Contents", "Info.plist"] })?.data,
+    static func sealedApp(in file: PrivateFile) throws -> SealedApp {
+        guard let root = firstEntryName(file), let archive = try? UpdatePackager.readBack(file, root: root),
+              let info = try? archive.data(of: root + "/Contents/Info.plist"),
               let plist = try? PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any],
               let config = plist["VerqodConfiguration"] as? [String: Any], IntegrationDiagnostics.missingKeys(config).isEmpty,
               let product = config["HostBundleIdentifier"] as? String, let version = config["HostVersion"] as? String,
@@ -244,16 +244,11 @@ package enum FeedSigner {
         return (try? StableVersion(full)) == nil ? nil : full
     }
 
-    private static func firstEntryName(_ bytes: Data) -> String? {
-        guard bytes.count <= ArchiveLimits.production.maximumTotalBytes * 2, let stream = ArchiveByteStream.temporaryFileStream() else { return nil }
-        defer { try? stream.close() }
-        // The first header is tiny; the full archive is read and checked afterwards.
-        guard let written = try? bytes.prefix(65536).withUnsafeBytes({ try stream.write(from: $0) }), written > 0,
-              (try? stream.seek(toOffset: 0, relativeTo: .start)) == 0,
-              let decoder = ArchiveStream.decodeStream(readingFrom: stream, threadCount: 1) else { return nil }
-        defer { try? decoder.close() }
-        guard let header = try? decoder.readHeader(), case .string(_, let path)? = header.field(forKey: ArchiveHeader.FieldKey("PAT")) else { return nil }
-        return path
+    private static func firstEntryName(_ file: PrivateFile) -> String? {
+        try? file.withDecoder(complete: false) { decoder in
+            guard let header = try decoder.readHeader(), case .string(_, let path)? = header.field(forKey: ArchiveHeader.FieldKey("PAT")) else { return nil }
+            return path
+        }
     }
 
     /// Every authorization of this feed, oldest first.

@@ -8,9 +8,9 @@ import Darwin
 
 final class ArchiveFixtureTests: XCTestCase {
     private struct Entry {
-        let path: String; let type: ArchiveHeader.EntryType; let mode: UInt64; let data: Data?; let extra: Bool
-        init(_ path: String, _ type: ArchiveHeader.EntryType, mode: UInt64 = 0o755, data: Data? = nil, extra: Bool = false) {
-            self.path = path; self.type = type; self.mode = mode; self.data = data; self.extra = extra
+        let path: String; let type: ArchiveHeader.EntryType; let mode: UInt64; let data: Data?; let extra: Bool; let target: String?
+        init(_ path: String, _ type: ArchiveHeader.EntryType, mode: UInt64 = 0o755, data: Data? = nil, extra: Bool = false, target: String? = nil) {
+            self.path = path; self.type = type; self.mode = mode; self.data = data; self.extra = extra; self.target = target
         }
     }
     private let root = "Fixture.app"
@@ -27,6 +27,7 @@ final class ArchiveFixtureTests: XCTestCase {
             h.append(.uint(key: ArchiveHeader.FieldKey("TYP"), value: UInt64(e.type.rawValue)))
             h.append(.uint(key: ArchiveHeader.FieldKey("MOD"), value: e.mode))
             if e.extra { h.append(.uint(key: ArchiveHeader.FieldKey("UID"), value: 0)) }
+            if let target = e.target { h.append(.string(key: ArchiveHeader.FieldKey("LNK"), value: target)) }
             if let data = e.data { h.append(.blob(key: ArchiveHeader.FieldKey("DAT"), size: UInt64(data.count))) }
             try encoder.writeHeader(h)
             if let data = e.data, !data.isEmpty { try data.withUnsafeBytes { try encoder.writeBlob(key: ArchiveHeader.FieldKey("DAT"), from: $0) } }
@@ -127,14 +128,14 @@ final class ArchiveFixtureTests: XCTestCase {
         XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/more", .regularFile, mode: 0o644, data: Data("world".utf8))], limits: ArchiveLimits(maximumEntries: 10, maximumFileBytes: 10, maximumTotalBytes: 9)))
     }
 
-    func testProductionArchiveSupportsAValid17MiBBinaryWithin64MiBCap() throws {
+    func testAFileThatNeedsSeveralPiecesIsReadExactly() throws {
         let data=Data(repeating:0x53,count:17*1024*1024)
         let entries=[Entry(root,.directory),Entry(root+"/binary",.regularFile,mode:0o755,data:data)]
         let bytes=try fixture(entries)
         let result=try AARFixtureReader.read(checked:checked(bytes),root:root,limits:.production,now:1_800_000_000)
-        XCTAssertEqual(result.entries.last?.data?.count,data.count)
-        XCTAssertEqual(ArchiveLimits.production.maximumTotalBytes,64*1024*1024)
-        XCTAssertEqual(ArchiveLimits.production.maximumFileBytes,ArchiveLimits.production.maximumTotalBytes)
+        XCTAssertEqual(result.entries.last?.content,.file(size:data.count,sha256:sha256Hex(data)))
+        XCTAssertEqual(try result.data(of:root+"/binary",maximum:data.count),data)
+        XCTAssertNil(try result.data(of:root+"/binary",maximum:data.count-1))
     }
 
     func testSignedTrailingGarbageIsRejected() throws {
@@ -148,9 +149,60 @@ final class ArchiveFixtureTests: XCTestCase {
     }
 
 
+    /// The usual layout of an embedded framework.
+    private var framework: [Entry] {
+        let base = root + "/Contents/Kit.framework"
+        return basic + [Entry(base, .directory), Entry(base + "/Kit", .link, target: "Versions/Current/Kit"),
+                        Entry(base + "/Resources", .link, target: "Versions/Current/Resources"), Entry(base + "/Versions", .directory),
+                        Entry(base + "/Versions/A", .directory), Entry(base + "/Versions/A/Kit", .regularFile, data: Data("code".utf8)),
+                        Entry(base + "/Versions/A/Resources", .directory),
+                        Entry(base + "/Versions/A/Resources/a.txt", .regularFile, mode: 0o644, data: Data("text".utf8)),
+                        Entry(base + "/Versions/Current", .link, target: "A")]
+    }
+    func testFrameworkLinksAreStagedExactly() throws {
+        let archive = try decode(framework), stage = try FixtureStage.create(from: archive), fm = FileManager.default
+        defer { try? fm.removeItem(at: stage.root) }
+        let kit = stage.appendingPathComponent("Contents/Kit.framework")
+        XCTAssertEqual(try Data(contentsOf: kit.appendingPathComponent("Kit")), Data("code".utf8))
+        XCTAssertEqual(try Data(contentsOf: kit.appendingPathComponent("Resources/a.txt")), Data("text".utf8))
+        let link = kit.appendingPathComponent("Versions/Current")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: link.path), "A")
+        // Another target, a real folder instead of the link, or a missing link.
+        for change in [{ try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "./A") }, { try fm.copyItem(at: kit.appendingPathComponent("Versions/A"), to: link) }, {}] {
+            try fm.removeItem(at: link); try change()
+            XCTAssertThrowsError(try stage.verifyExactContents(archive))
+            if !fm.fileExists(atPath: link.path) { try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "A") }
+        }
+        try stage.verifyExactContents(archive)
+    }
+    func testAFailedStageWithLinksIsRemoved() throws {
+        let archive = try decode(framework)
+        var created: URL?
+        XCTAssertThrowsError(try FixtureStage.create(from: archive, failAfterEntries: archive.entries.count, onFixtureCreated: { created = $0 }))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(created).path))
+    }
+    func testLinksThatCouldLeaveTheirFrameworkAreRefused() throws {
+        let kit = root + "/Contents/Kit.framework"
+        for target in ["/etc/hosts", "..", "../fixture.txt", "Versions/../../fixture.txt", "./Kit", "", "Versions/", "Versions//A", "Missing", "Versions/A/Kit/more", "Loop",
+                       "Versions/A/Loop", "a\nb"] {
+            XCTAssertThrowsError(try decode(framework + [Entry(kit + "/Loop", .link, target: target)]), target)
+        }
+        // Loops over several links, and links outside a framework.
+        XCTAssertThrowsError(try decode(framework + [Entry(kit + "/One", .link, target: "Two"), Entry(kit + "/Two", .link, target: "One")]))
+        XCTAssertThrowsError(try decode(framework + [Entry(root + "/Contents/link", .link, target: "fixture.txt")]))
+        XCTAssertThrowsError(try decode(framework + [Entry(root + "/link.framework", .link, target: "Contents")]))
+        XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/.framework", .directory), Entry(root + "/Contents/.framework/a", .regularFile, data: Data()),
+                                                 Entry(root + "/Contents/.framework/b", .link, target: "a")]))
+        // Nothing may be stored below a link, and a link has no other fields.
+        XCTAssertThrowsError(try decode(framework + [Entry(kit + "/Resources/b.txt", .regularFile, mode: 0o644, data: Data([1]))]))
+        XCTAssertThrowsError(try decode(framework + [Entry(kit + "/Other", .link, mode: 0o644, target: "Versions")]))
+        XCTAssertThrowsError(try decode(framework + [Entry(kit + "/Other", .link, data: Data([1]), target: "Versions")]))
+        XCTAssertThrowsError(try decode(framework + [Entry(kit + "/versions", .link, target: "Versions")]), "same name to the disk")
+    }
+
     func testEmptyFileAndNonASCIIPath() throws {
         let result = try decode(basic + [Entry(root + "/Contents/empty", .regularFile, mode: 0o644, data: Data())])
-        XCTAssertEqual(result.entries.last?.data, Data())
+        XCTAssertEqual(result.entries.last?.content, .file(size: 0, sha256: sha256Hex(Data())))
         // The Kelvin sign is stored as a plain K, so it is not the name it seems to be.
         XCTAssertThrowsError(try decode(basic + [Entry(root + "/Contents/\u{212A}elvin", .regularFile, mode: 0o644, data: Data([1]))]))
     }

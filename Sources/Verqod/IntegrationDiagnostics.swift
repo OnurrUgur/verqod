@@ -194,7 +194,11 @@ private struct Run {
             guard lstat(url.path, &node) == 0 else { unreadable = true; continue }
             let mode = node.st_mode & 0o7777
             switch node.st_mode & S_IFMT {
-            case S_IFLNK: note("\(path): symbolic link"); continue
+            case S_IFLNK:
+                let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? ""
+                if !AARFixtureReader.validLink((app.lastPathComponent + "/" + path).split(separator: "/").map(String.init), target: target) {
+                    note("\(path): link to \(target)")
+                } else if !FileManager.default.fileExists(atPath: url.path) { note("\(path): link to nothing") }
             case S_IFDIR: if mode != 0o755 { modes += 1 }
             case S_IFREG:
                 if mode != 0o644 && mode != 0o755 { modes += 1 }
@@ -208,7 +212,7 @@ private struct Run {
         } else if problemCount > 0 {
             let more = problemCount > problems.count ? " And \(problemCount - problems.count) more." : ""
             add("app.contents", .fail, "The update archive can't carry these items. " + problems.joined(separator: "; ") + "." + more,
-                fix: "Rename or remove them. Embedded frameworks use symbolic links, so apps that contain them are not supported yet.")
+                fix: "Rename or remove them. Links are allowed only inside a framework, to something in the folder that holds the link or below it.")
         } else {
             add("app.contents", .pass, "Every file name and kind fits the update archive.")
         }

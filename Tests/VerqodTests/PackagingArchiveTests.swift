@@ -44,9 +44,9 @@ final class PackagingArchiveTests:XCTestCase {
             var st=stat()
             XCTAssertEqual(lstat(path.path,&st),0)
             XCTAssertEqual(st.st_mode&0o7777,mode_t(entry.mode))
-            if let data=entry.data {
+            if case .file(let size,let sha256)=entry.content {
                 XCTAssertEqual(st.st_mode&S_IFMT,S_IFREG)
-                XCTAssertEqual(try Data(contentsOf:path),data)
+                let data=try Data(contentsOf:path);XCTAssertEqual(data.count,size);XCTAssertEqual(sha256Hex(data),sha256)
             }else{XCTAssertEqual(st.st_mode&S_IFMT,S_IFDIR)}
         }
         XCTAssertTrue(archivePaths.contains("Keynod.app/Contents/MacOS/Keynod"))

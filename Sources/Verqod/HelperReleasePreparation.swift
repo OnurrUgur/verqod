@@ -8,7 +8,7 @@ import Foundation
 /// authenticated live peer binding and a current protected anchor lease.
 enum HelperReleasePreparation {
     static func stage(anchor:ProtectedAnchorCoordinator,authorization:Data,manifestEnvelope:Data,
-                      asset:Data,installed:URL,current:ApplicationBundlePolicy,now:Int64)throws->StagedUpdateCandidate {
+                      asset:PrivateFile,installed:URL,current:ApplicationBundlePolicy,now:Int64)throws->StagedUpdateCandidate {
         guard case .available(let release)=try anchor.check(authorization:authorization,manifest:manifestEnvelope,now:now)
             else{throw UpdateError.invalidTransition}
         let next=try current.candidatePolicy(for:release)
