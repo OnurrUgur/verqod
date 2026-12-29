@@ -13,11 +13,14 @@ struct ArchiveLimits: Sendable {
     static let fixture = Self(maximumEntries: 1024, maximumFileBytes: 16 * 1024 * 1024, maximumTotalBytes: 64 * 1024 * 1024)
 }
 struct ValidatedArchive: Sendable {
+    enum Content: Equatable, Sendable { case folder, file(Data), link(String) }
     struct Entry: Sendable {
         let components: [String]
         let mode: UInt16
-        let data: Data? // nil = directory
-        fileprivate init(components: [String], mode: UInt16, data: Data?) { self.components = components; self.mode = mode; self.data = data }
+        let content: Content
+        fileprivate init(components: [String], mode: UInt16, content: Content) { self.components = components; self.mode = mode; self.content = content }
+        var path: String { components.joined(separator: "/") }
+        var data: Data? { if case .file(let data) = content { return data } else { return nil } }
     }
     let root: String
     let entries: [Entry]
@@ -25,7 +28,7 @@ struct ValidatedArchive: Sendable {
 }
 
 enum AARFixtureReader {
-    private static let pat = ArchiveHeader.FieldKey("PAT"), typ = ArchiveHeader.FieldKey("TYP"), mod = ArchiveHeader.FieldKey("MOD"), dat = ArchiveHeader.FieldKey("DAT")
+    private static let pat = ArchiveHeader.FieldKey("PAT"), typ = ArchiveHeader.FieldKey("TYP"), mod = ArchiveHeader.FieldKey("MOD"), dat = ArchiveHeader.FieldKey("DAT"), lnk = ArchiveHeader.FieldKey("LNK")
     static let maximumDepth = 32
     /// One file or folder name. Letters of any language are fine. Refused are
     /// separators, invisible characters, and spellings that a disk could store
@@ -53,6 +56,37 @@ enum AARFixtureReader {
         guard path.utf8.count <= 512, (1...maximumDepth).contains(parts.count), parts.allSatisfy(validComponent),
               let first = parts.first, first == root else { throw FixtureArchiveError.unsafePath }
         return parts.map(String.init)
+    }
+    /// A link may only stand for something inside its own framework, as in
+    /// `Versions/Current -> A`. Its target goes down from the folder that holds
+    /// the link, never up, so it can't reach another part of the app.
+    static func validLink(_ components: [String], target: String) -> Bool {
+        let steps = target.split(separator: "/", omittingEmptySubsequences: false)
+        return components.dropFirst().dropLast().contains { $0.hasSuffix(".framework") && $0.utf8.count > 10 } &&
+            target.utf8.count <= 512 && (1...maximumDepth).contains(steps.count) && steps.allSatisfy(validComponent)
+    }
+    /// Every link must lead, over at most a few other links, to a file or
+    /// folder of the archive. Loops and dangling links are refused.
+    private static func checkLinks(_ entries: [ValidatedArchive.Entry]) throws {
+        var contents: [String: ValidatedArchive.Content] = [:]
+        for entry in entries { contents[entry.path] = entry.content }
+        for entry in entries {
+            guard case .link(let target) = entry.content else { continue }
+            var open = target.split(separator: "/").map(String.init), at = Array(entry.components.dropLast()), hops = 1
+            while !open.isEmpty {
+                at.append(open.removeFirst())
+                switch contents[at.joined(separator: "/")] {
+                case .folder: continue
+                case .file: guard open.isEmpty else { throw FixtureArchiveError.unsafePath }
+                case .link(let next):
+                    hops += 1
+                    guard hops <= 8 else { throw FixtureArchiveError.unsafePath }
+                    at.removeLast()
+                    open = next.split(separator: "/").map(String.init) + open
+                case nil: throw FixtureArchiveError.unsafePath
+                }
+            }
+        }
     }
     static func read(checked: CheckedArchive, root: String, limits: ArchiveLimits = .fixture, now: Int64) throws -> ValidatedArchive {
         do { return try decode(checked: checked, root: root, limits: limits, now: now) }
@@ -100,7 +134,7 @@ enum AARFixtureReader {
             case UInt64(ArchiveHeader.EntryType.directory.rawValue):
                 guard keys == [pat, typ, mod], mode == 0o755 else { throw FixtureArchiveError.unsupportedEntry }
                 directories.insert(path)
-                entries.append(.init(components: parts, mode: UInt16(mode), data: nil))
+                entries.append(.init(components: parts, mode: UInt16(mode), content: .folder))
             case UInt64(ArchiveHeader.EntryType.regularFile.rawValue):
                 guard keys == [pat, typ, mod, dat], mode == 0o644 || mode == 0o755,
                       case .blob(_, let size, _)? = header.field(forKey: dat) else { throw FixtureArchiveError.unsupportedEntry }
@@ -109,11 +143,16 @@ enum AARFixtureReader {
                 var data = Data(count: Int(size))
                 if size != 0 { try data.withUnsafeMutableBytes { try decoder.readBlob(key: dat, into: $0) } }
                 total += data.count
-                entries.append(.init(components: parts, mode: UInt16(mode), data: data))
+                entries.append(.init(components: parts, mode: UInt16(mode), content: .file(data)))
+            case UInt64(ArchiveHeader.EntryType.link.rawValue):
+                guard keys == [pat, typ, mod, lnk], mode == 0o755, case .string(_, let target)? = header.field(forKey: lnk) else { throw FixtureArchiveError.unsupportedEntry }
+                guard validLink(parts, target: target) else { throw FixtureArchiveError.unsafePath }
+                entries.append(.init(components: parts, mode: UInt16(mode), content: .link(target)))
             default: throw FixtureArchiveError.unsupportedEntry
             }
         }
         guard entries.count >= 2, entries.contains(where: { $0.data != nil }) else { throw FixtureArchiveError.invalidFormat }
+        try checkLinks(entries)
         guard try byte.seek(toOffset: 0, relativeTo: .current) == Int64(checked.payload.count) else { throw FixtureArchiveError.invalidFormat }
         decoderOpen = false
         try decoder.close()
@@ -173,7 +212,11 @@ struct FixtureStage {
             guard let leaf=entry.components.last else{throw FixtureArchiveError.unsafePath}
             let parent=try Self.openParent(rootFD:dir,components:entry.components)
             defer{close(parent)}
-            let flags=O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (entry.data==nil ? O_DIRECTORY:0)
+            if case .link(let target)=entry.content {
+                guard Self.linkTarget(leaf,in:parent)==target else{throw FixtureArchiveError.unsafePath}
+                continue
+            }
+            let flags=O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (entry.content == .folder ? O_DIRECTORY:0)
             let fd=openat(parent,leaf,flags)
             guard fd>=0 else {throw FixtureArchiveError.unsafePath}
             defer{close(fd)}
@@ -232,6 +275,16 @@ struct FixtureStage {
     }
 
     func appendingPathComponent(_ path: String) -> URL { app.appendingPathComponent(path) }
+    /// The exact text of a link that this user owns; nil for anything else.
+    private static func linkTarget(_ name:String,in folder:Int32)->String? {
+        var before=stat(),after=stat(),buffer=[UInt8](repeating:0,count:1024)
+        guard fstatat(folder,name,&before,AT_SYMLINK_NOFOLLOW)==0,before.st_mode & S_IFMT==S_IFLNK,
+              before.st_uid==getuid(),before.st_nlink==1 else{return nil}
+        let count=buffer.withUnsafeMutableBytes{readlinkat(folder,name,$0.baseAddress,$0.count)}
+        guard count>0,count<buffer.count,fstatat(folder,name,&after,AT_SYMLINK_NOFOLLOW)==0,
+              after.st_dev==before.st_dev,after.st_ino==before.st_ino else{return nil}
+        return String(bytes:buffer.prefix(count),encoding:.utf8)
+    }
     private static func openParent(rootFD: Int32, components: [String]) throws -> Int32 {
         var fd = dup(rootFD)
         guard fd >= 0 else { throw FixtureArchiveError.io }
@@ -278,7 +331,7 @@ struct FixtureStage {
                 // Undo only recorded creations, descriptor-relative; never recursively delete a replacement URL.
                 for entry in created.reversed() {
                     guard let leaf = entry.components.last, let fd = try? openParent(rootFD: rootFD, components: entry.components) else { continue }
-                    _ = leaf.withCString { unlinkat(fd, $0, entry.data == nil ? AT_REMOVEDIR : 0) }
+                    _ = leaf.withCString { unlinkat(fd, $0, entry.content == .folder ? AT_REMOVEDIR : 0) }
                     close(fd)
                 }
                 var current = stat()
@@ -289,11 +342,17 @@ struct FixtureStage {
             }
         }
         onFixtureCreated?(stage)
-        for entry in archive.entries {
+        // Links come last, so nothing is ever written through one.
+        func isLink(_ entry: ValidatedArchive.Entry) -> Bool { if case .link = entry.content { return true } else { return false } }
+        for entry in archive.entries.filter({ !isLink($0) }) + archive.entries.filter(isLink) {
             guard let leaf = entry.components.last else { throw FixtureArchiveError.unsafePath }
             let fd = try openParent(rootFD: rootFD, components: entry.components)
             defer { close(fd) }
-            if let data = entry.data {
+            switch entry.content {
+            case .link(let target):
+                guard symlinkat(target, fd, leaf) == 0 else { throw FixtureArchiveError.io }
+                created.append(entry)
+            case .file(let data):
                 let file = leaf.withCString { openat(fd, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600)) }
                 guard file >= 0 else { throw FixtureArchiveError.io }
                 created.append(entry)
@@ -309,7 +368,7 @@ struct FixtureStage {
                     }
                 }
                 guard fchmod(file, mode_t(entry.mode)) == 0, fcntl(file,F_FULLFSYNC)==0 else { throw FixtureArchiveError.io }
-            } else {
+            case .folder:
                 let status = leaf.withCString { mkdirat(fd, $0, mode_t(0o700)) }
                 guard status == 0 else { throw FixtureArchiveError.io }
                 created.append(entry)

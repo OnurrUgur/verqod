@@ -40,7 +40,7 @@ Never lower a security floor, and keep the values listed under [Raise security f
 From 0.2.0: a thin app changes nothing. To use what is new, publish **two releases in this order**:
 
 1. Your app in its present shape, built with the new Verqod version.
-2. The universal app, or the app with more programs or the new file names.
+2. The universal app, or the app with frameworks, more programs or the new file names.
 
 The installed version does the updating, and one built with 0.2.0 or older refuses the second kind of release without telling the user. People who skipped the first release need a manual download, so keep offering one.
 

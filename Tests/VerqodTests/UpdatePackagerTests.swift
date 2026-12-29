@@ -28,10 +28,25 @@ final class UpdatePackagerTests: XCTestCase {
                                            "Demo.app/Contents/Resources/empty.txt"])
         XCTAssertEqual(items.map(\.mode), [0o755, 0o755, 0o644, 0o755, 0o755, 0o755, 0o755, 0o644])
         let bytes = try UpdatePackager.archive(items), parsed = try UpdatePackager.readBack(bytes, root: "Demo.app")
-        XCTAssertEqual(parsed.entries.map { UpdatePackager.Item(path: $0.components.joined(separator: "/"), data: $0.data, mode: $0.mode) }, items)
+        XCTAssertEqual(parsed.entries.map { UpdatePackager.Item(path: $0.path, content: $0.content, mode: $0.mode) }, items)
         XCTAssertEqual(try UpdatePackager.archive(items), bytes, "The same app must give the same archive")
         XCTAssertThrowsError(try UpdatePackager.readBack(bytes + Data([1]), root: "Demo.app"))
         XCTAssertThrowsError(try UpdatePackager.readBack(bytes, root: "Other.app"))
+    }
+
+    func testFrameworkLinksSurvivePacking() throws {
+        let versions = "Contents/Frameworks/Kit.framework/Versions"
+        try FileManager.default.createDirectory(at: app.appendingPathComponent(versions + "/A"), withIntermediateDirectories: true)
+        try add(versions + "/A/Kit", "code", 0o755)
+        for (name, target) in [(versions + "/Current", "A"), ("Contents/Frameworks/Kit.framework/Kit", "Versions/Current/Kit")] {
+            try FileManager.default.createSymbolicLink(atPath: app.appendingPathComponent(name).path, withDestinationPath: target)
+        }
+        let items = try UpdatePackager.contents(of: app), parsed = try UpdatePackager.readBack(UpdatePackager.archive(items), root: "Demo.app")
+        XCTAssertEqual(items.filter { if case .link = $0.content { return true } else { return false } }.map(\.path),
+                       ["Demo.app/Contents/Frameworks/Kit.framework/Kit", "Demo.app/Contents/Frameworks/Kit.framework/Versions/Current"])
+        XCTAssertEqual(parsed.entries.map { UpdatePackager.Item(path: $0.path, content: $0.content, mode: $0.mode) }, items)
+        try FileManager.default.createSymbolicLink(atPath: app.appendingPathComponent("Contents/Frameworks/Kit.framework/Up").path, withDestinationPath: "../..")
+        XCTAssertThrowsError(try UpdatePackager.contents(of: app))
     }
 
     func testAnAppTheEngineRefusesWritesNothing() throws {

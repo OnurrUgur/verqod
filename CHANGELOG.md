@@ -6,6 +6,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 
 - Universal apps (Apple silicon and Intel in one app) can be sealed, packed and installed. The helper must be built for the same processors as the app, and both halves of each must pass every check.
 - `Contents/MacOS` may hold more than one program, when each is signed by the same team with the hardened runtime.
+- Apps may contain frameworks in the standard layout. A symbolic link must stay inside its framework, lead to a file or folder of the same archive and never point upwards.
 - File names may use other languages and characters such as `@`, `+` and brackets. Refused are `/ : \ %`, invisible characters, and two names that a Mac disk treats as the same.
 - Installed apps with Verqod 0.2 or older refuse such releases. See the [upgrade guide](docs/UPGRADING.md).
 
