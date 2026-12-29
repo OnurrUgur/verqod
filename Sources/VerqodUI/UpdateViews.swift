@@ -27,6 +27,7 @@ struct UpdateView: View {
         case .upToDate: heading(String(format: texts.upToDate, model.app)); note(model.installedVersion)
         case .needsNewerOS(let version): heading(String(format: texts.needsNewerOS, version))
         case .checkFailed: message(texts.checkFailed)
+        case .updatesOff: message(String(format: texts.updatesOff, model.app))
         case .offer:
             if let offer = model.offer {
                 heading(String(format: texts.available, model.app, offer.version))
@@ -58,7 +59,7 @@ struct UpdateView: View {
     @ViewBuilder private var buttons: some View {
         switch model.screen {
         case .checking: Button(texts.close, action: close).keyboardShortcut(.cancelAction)
-        case .upToDate: Button(texts.close, action: close).keyboardShortcut(.defaultAction)
+        case .upToDate, .updatesOff: Button(texts.close, action: close).keyboardShortcut(.defaultAction)
         case .needsNewerOS: download; Button(texts.close, action: close).keyboardShortcut(.defaultAction)
         case .checkFailed:
             Button(texts.close, action: close).keyboardShortcut(.cancelAction)

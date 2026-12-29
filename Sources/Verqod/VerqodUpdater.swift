@@ -157,6 +157,7 @@ public final class VerqodUpdater: ObservableObject {
     // MARK: Looking for updates
 
     public func check() async throws -> VerqodCheckResult {
+        await cleanup?.value // it keeps updates from starting
         try begin(.checking)
         defer { settle() }
         do { return try await engine.check() } catch { throw report(.failed) }
@@ -168,6 +169,7 @@ public final class VerqodUpdater: ObservableObject {
     /// First-time setup or repair. macOS asks the user to approve it.
     public func performProtectionOperation(_ operation: VerqodCheckpointOperation) async throws {
         guard [.provision, .resumeProvisioning, .repairEvidence].contains(operation) else { throw report(.failed) }
+        await cleanup?.value // it keeps updates from starting
         try begin(.checking)
         defer { settle() }
         do { try await engine.perform(operation) } catch { throw report(.protectionUnavailable) }
@@ -183,6 +185,7 @@ public final class VerqodUpdater: ObservableObject {
     /// starts. Store everything there, check that it can be read back, and
     /// return false if anything is in doubt.
     public func install(_ offer: VerqodUpdateOffer, save: @escaping @MainActor () async -> Bool) async throws {
+        await cleanup?.value
         try begin(.downloading)
         let task = Task { @MainActor in try await self.runInstallation(offer, save: save) }
         installation = task
@@ -200,7 +203,6 @@ public final class VerqodUpdater: ObservableObject {
     }
 
     private func runInstallation(_ offer: VerqodUpdateOffer, save: @MainActor () async -> Bool) async throws {
-        await cleanup?.value // it holds the lock that the helper needs
         if let reason = engine.manualReason() { throw report(.manualDownloadNeeded(reason: reason)) }
         switch await protectionStatus() {
         case .ready: break
@@ -233,6 +235,7 @@ public final class VerqodUpdater: ObservableObject {
             guard !Task.isCancelled else { throw Problem.cancelled }
             // As late as possible: a crash before this line leaves no trace of the attempt.
             try prepareMarker()
+            if let application = engine.application { try marker.noteTarget(application, transaction: transaction) }
             guard try marker.begin(transaction: transaction) else { throw Problem.failed } // another copy's update
         } catch {
             _ = gate.cancel(ticket)
@@ -357,6 +360,8 @@ protocol UpdaterEngine: Sendable {
     func reportLaunch() async throws
     func refuseLaunch() async
     @MainActor func quit()
+    /// The copy that is running and would be replaced.
+    var application: URL? { get }
     func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome
     /// Deletes the copies that earlier updates of this app left behind.
     func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>?
@@ -378,7 +383,7 @@ private struct LiveEngine: UpdaterEngine {
         let prepared = try await client.prepare(offer, progress: progress)
         return PreparedUpdate(start: { gate, ticket, transaction in
             try await Task.detached { try client.start(prepared, gate: gate, drain: ticket, transaction: transaction) }.value
-        }, discard: { prepared.discard() })
+        }, discard: { Task.detached(priority: .utility) { prepared.discard() } })
     }
     func confirmRecovery(_ transaction: UUID) async throws {
         try await client.confirmManualRecovery(transaction: transaction, evidence: client.fetchCheckpointEvidence())
@@ -393,6 +398,7 @@ private struct LiveEngine: UpdaterEngine {
         exit(1)
     }
     @MainActor func quit() { NSApplication.shared.terminate(nil) }
+    var application: URL? { Bundle.main.bundleURL.standardizedFileURL }
     func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome {
         let policy = client.configuration.hostPolicy
         return InterruptedUpdate(marker: marker, application: Bundle.main.bundleURL.standardizedFileURL) { InterruptedUpdate.verifiedCodeID(policy: policy) }

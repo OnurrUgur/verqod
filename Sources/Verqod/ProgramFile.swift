@@ -13,6 +13,7 @@ enum Processor: String, CaseIterable, Sendable {
         default: return nil
         }
     }
+    var cpuType: cpu_type_t { self == .arm64 ? CPU_TYPE_ARM64 : CPU_TYPE_X86_64 }
     /// What this code was compiled for, also when Rosetta translates it.
     static var running: Processor? {
         #if arch(arm64)
@@ -22,10 +23,6 @@ enum Processor: String, CaseIterable, Sendable {
         #else
         return nil
         #endif
-    }
-    static var isTranslated: Bool {
-        var value: Int32 = 0, size = MemoryLayout<Int32>.size
-        return sysctlbyname("sysctl.proc_translated", &value, &size, nil, 0) == 0 && value == 1
     }
 }
 
@@ -75,12 +72,11 @@ enum ProgramFile {
         return found
     }
 
-    /// The program must run here as it is. A universal app that Rosetta runs is
-    /// refused: macOS could start either half, and only one would be expected.
+    /// The program must have a half that this process could run. Rosetta may run
+    /// the other half of a universal app, so later checks accept either one.
     static func runnableProcessors(of url: URL) throws -> Set<Processor> {
         let found = try processors(of: url)
-        guard let running = Processor.running, found.contains(running), found.count == 1 || !Processor.isTranslated
-            else { throw UpdateError.unsupportedBuild }
+        guard let running = Processor.running, found.contains(running) else { throw UpdateError.unsupportedBuild }
         return found
     }
 }

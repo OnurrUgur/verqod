@@ -12,7 +12,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - File names may use other languages and characters such as `@`, `+` and brackets. Refused are `/ : \ %`, invisible characters, and two names that a Mac disk treats as the same.
 - `VerqodUpdater` clears up an interrupted update at the next launch. The user is asked only when a new version could not prove that it works, or when something can't be verified. `repair` says what happened.
 - `VerqodUpdater` deletes the previous app and other leftovers of finished updates.
-- Update protection can be set up again on a new Mac after Migration Assistant. It never accepts a feed older than the one the old Mac had seen.
+- Update protection can be set up again on a new Mac after Migration Assistant. While the copied files are intact, it refuses a feed older than the one the old Mac had seen.
 - `verqod renew` signs the newest release again without its archive, and `verqod status` warns before the feed ends. `Examples/feed-watch.yml` runs that check every day on GitHub.
 - New library `VerqodUI` with `VerqodUpdateWindow`: a finished window for searching, first-time setup, progress, cancelling, problems and recovery, in English and Turkish. An optional daily check opens it only for a new version.
 - `VerqodUpdater.downloadProgress` reports the finished part of a download.

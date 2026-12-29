@@ -112,7 +112,7 @@ final class FeedSignerTests: XCTestCase {
         XCTAssertEqual(try status(19).problems, [])
         XCTAssertEqual(try status(21).problems.count, 1); XCTAssertEqual(try status(21, warn: 5).problems, [])
         XCTAssertTrue(try XCTUnwrap(status(31).problems.first).contains("ended"))
-        try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: after(60))
+        _ = try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: after(60))
         XCTAssertEqual(try status(60).problems, [])
         XCTAssertEqual(try status(82).problems.count, 2, "both end on day 90")
         // Few manifests left, and files that the key did not sign.

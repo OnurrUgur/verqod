@@ -103,17 +103,14 @@ final class OneShotHelperSessionTests:XCTestCase {
             try sourceOverride.write(to:source,atomically:true,encoding:.utf8)
         }
         let file=folder.appendingPathComponent("Helper")
-        for (bin,args) in [("/usr/bin/clang",[source.path,"-o",file.path]),("/usr/bin/codesign",["--force","--sign","-","--identifier","test.example.verqod.helper",file.path])] {
+        for (bin,args) in [("/usr/bin/clang",["-arch","arm64","-arch","x86_64",source.path,"-o",file.path]),("/usr/bin/codesign",["--force","--sign","-","--identifier","test.example.verqod.helper",file.path])] {
             let p=Process();p.executableURL=URL(fileURLWithPath:bin);p.arguments=args
             p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice
             try p.run();p.waitUntilExit();guard p.terminationStatus==0 else{throw UpdateError.invalidConfiguration}
         }
-        var code:SecStaticCode?,info:CFDictionary?
-        guard SecStaticCodeCreateWithPath(file as CFURL,[],&code)==errSecSuccess,let code,
-              SecCodeCopySigningInformation(code,SecCSFlags(rawValue:kSecCSSigningInformation),&info)==errSecSuccess,
-              let hash=(info as? [String:Any])?[kSecCodeInfoUnique as String] as? Data,hash.count==20
-            else{throw UpdateError.invalidSignature}
-        try body(file,hash.map{String(format:"%02x",$0)}.joined())
+        // Universal, so that starting the wrong half would be noticed.
+        let running=try XCTUnwrap(Processor.running)
+        try body(file,XCTUnwrap(SignedSlices.codeIDs(of:file,processors:[.arm64,.x86_64])[running]))
     }
     func testSuspendedOwnedHelperAuthenticatesAndCanSafelyAbortWhileHostLives() throws {
         try fixture { file,hash in

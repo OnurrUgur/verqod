@@ -4,9 +4,11 @@ import Darwin
 import Foundation
 import System
 
-/// Bytes on disk that nothing else can reach: the file has no name, and its
-/// content can't change after `finish()`. What was hashed is what is read later,
-/// without holding a large archive in memory.
+/// Bytes on disk without a name, hashed while they are written, so a large
+/// archive never has to fit in memory.
+///
+/// The name exists for a moment, and a process of the same user could keep the
+/// file open. The archive reader therefore hashes again what it really decodes.
 final class PrivateFile: @unchecked Sendable {
     static let chunk = 1 << 20
 
@@ -110,22 +112,52 @@ final class PrivateFile: @unchecked Sendable {
         return result
     }
 
+    #if DEBUG
+    func overwriteForTest(at offset: Int, with data: Data) { _ = data.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, $0.count, off_t(offset)) } }
+    #endif
+
     /// Opens the content as an Apple Archive. `body` must read all of it; bytes after the archive are refused.
-    func withDecoder<Result>(complete: Bool = true, _ body: (ArchiveStream) throws -> Result) throws -> Result {
-        let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
-        guard copy >= 0 else { throw FixtureArchiveError.io }
-        guard lseek(copy, 0, SEEK_SET) == 0, let bytes = ArchiveByteStream.fileStream(fd: FileDescriptor(rawValue: copy), automaticClose: false)
-            else { close(copy); throw FixtureArchiveError.io }
-        defer { try? bytes.close(); close(copy) }
+    /// With `sha256`, the bytes that the decoder reads must have this hash.
+    func withDecoder<Result>(complete: Bool = true, sha256: String? = nil, _ body: (ArchiveStream) throws -> Result) throws -> Result {
+        let reader = Reader(self)
+        guard let bytes = ArchiveByteStream.customStream(instance: reader) else { throw FixtureArchiveError.io }
+        defer { try? bytes.close() }
         guard let decoder = ArchiveStream.decodeStream(readingFrom: bytes, threadCount: 1) else { throw FixtureArchiveError.invalidFormat }
         var open = true
         defer { if open { try? decoder.close() } }
         let result = try body(decoder)
         if complete {
-            guard try bytes.seek(toOffset: 0, relativeTo: .current) == Int64(size) else { throw FixtureArchiveError.invalidFormat }
+            guard reader.offset == size, sha256.map({ $0 == Self.hex(reader.hash.finalize()) }) ?? true else { throw FixtureArchiveError.invalidFormat }
             open = false
             try decoder.close()
         }
         return result
+    }
+
+    /// Hands the content out once, from start to end, and hashes it.
+    private final class Reader: ArchiveByteStreamProtocol {
+        private let file: PrivateFile
+        private(set) var offset = 0, hash = SHA256()
+        init(_ file: PrivateFile) { self.file = file }
+
+        func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+            let wanted = min(buffer.count, file.size - offset)
+            guard wanted > 0 else { return 0 }
+            while true {
+                let count = pread(file.descriptor, buffer.baseAddress, wanted, off_t(offset))
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw FixtureArchiveError.io }
+                hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: buffer[..<count]))
+                offset += count
+                return count
+            }
+        }
+        // Reading anywhere else would escape the hash.
+        func read(into buffer: UnsafeMutableRawBufferPointer, atOffset offset: Int64) throws -> Int { throw FixtureArchiveError.io }
+        func seek(toOffset offset: Int64, relativeTo origin: FileDescriptor.SeekOrigin) throws -> Int64 { throw FixtureArchiveError.io }
+        func write(from buffer: UnsafeRawBufferPointer) throws -> Int { throw FixtureArchiveError.io }
+        func write(from buffer: UnsafeRawBufferPointer, atOffset offset: Int64) throws -> Int { throw FixtureArchiveError.io }
+        func cancel() {}
+        func close() throws {}
     }
 }
