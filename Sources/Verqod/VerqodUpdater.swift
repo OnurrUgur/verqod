@@ -1,0 +1,362 @@
+import AppKit
+import Combine
+import Foundation
+
+/// Runs a whole update for an app: launch checks, looking for a release, setup,
+/// installation, cancelling and recovery. It shows nothing itself; bind a view
+/// to `phase` and `problem`.
+///
+/// Create one at launch and call `launch()` before the app opens its data.
+/// Installing, setting up protection and recovery must follow a click by the
+/// user, never a timer.
+@MainActor
+public final class VerqodUpdater: ObservableObject {
+    public enum Phase: Equatable, Sendable {
+        case idle, checking, downloading, finishingWork, verifying, cancelling, restarting
+        /// An update was not finished. The app decides what still works; updates stay off.
+        case recovery
+        public var canCancel: Bool { self == .downloading || self == .finishingWork || self == .verifying }
+    }
+    public enum Launch: Equatable, Sendable {
+        /// Start as usual.
+        case normal
+        /// A new version must prove itself. Load your data without changing it, then call `confirmLaunch`.
+        case confirming
+        /// An update was not finished. Show recovery instead of starting as usual.
+        case recovery
+        /// The app is being replaced right now. Quit without touching any data.
+        case mustQuit
+    }
+    public enum Problem: Error, Equatable, Sendable {
+        case busy, notReady, protectionNotSetUp, protectionNeedsRepair, protectionUnavailable
+        case manualDownloadNeeded(reason: String)
+        case workDidNotFinish, couldNotSave, cancelled, failed
+        /// The outcome is unknown. Nothing is retried; the app must be reopened.
+        case outcomeUnknown
+    }
+
+    @Published public private(set) var phase = Phase.idle
+    @Published public private(set) var problem: Problem?
+    /// Ask it before each piece of work that a restart must not interrupt.
+    public let gate: UpdateAdmissionGate
+    public let manualDownload: URL
+
+    private let engine: any UpdaterEngine
+    private let marker: VerqodUpdateMarker
+    private let prepareMarker: () throws -> Void
+    private var launchTicket: UpdateAdmissionGate.Drain?
+    private var installation: Task<Void, any Error>?
+    private var handoff: (any UpdaterHandoff)?
+    private var hostAccess: VerqodUpdateMarker.Lease?
+    private var launched: Launch?
+
+    /// Returns nil in a build without a sealed configuration: such a build has no updater.
+    public static func sealed(gate: UpdateAdmissionGate = UpdateAdmissionGate()) throws -> VerqodUpdater? {
+        guard let configuration = try VerqodConfiguration.sealedInRunningCode() else { return nil }
+        let product = configuration.hostPolicy.bundleID, marker = try VerqodUpdateMarker.standard(product: product)
+        return VerqodUpdater(engine: LiveEngine(client: VerqodHostClient(configuration: configuration)), marker: marker, gate: gate,
+                             manualDownload: configuration.manualReleaseURL) { try marker.createStandardDirectory(product: product) }
+    }
+
+    init(engine: any UpdaterEngine, marker: VerqodUpdateMarker, gate: UpdateAdmissionGate, manualDownload: URL, prepareMarker: @escaping () throws -> Void) {
+        self.engine = engine; self.marker = marker; self.gate = gate; self.manualDownload = manualDownload; self.prepareMarker = prepareMarker
+    }
+
+    // MARK: Launch
+
+    /// Call once, first thing at launch.
+    public func launch(arguments: [String] = CommandLine.arguments) -> Launch {
+        if let launched { return launched }
+        let result: Launch
+        switch VerqodUpdateMarker.startupMode(status: marker.status(), helperActive: marker.helperIsActive(),
+                                              candidateRequested: arguments.contains("--verqod-ready-socket")) {
+        case .normal: result = .normal
+        case .blocked: result = .mustQuit
+        case .candidate: result = sealForLaunch() ? .confirming : .mustQuit
+        case .recovery: result = sealForLaunch() ? .recovery : .mustQuit
+        }
+        if result == .recovery { phase = .recovery }
+        launched = result
+        return result
+    }
+
+    private func sealForLaunch() -> Bool {
+        guard let ticket = gate.beginDrain(), gate.seal(ticket) else { return false }
+        launchTicket = ticket
+        return true
+    }
+
+    /// After `.confirming`: tells the helper whether this version works.
+    ///
+    /// Returns true when the update is complete and the app may start as usual.
+    /// Returns false when the outcome is unclear; show recovery then. With
+    /// `healthy: false` the app quits, and the helper restores the old version.
+    public func confirmLaunch(healthy: Bool) async -> Bool {
+        guard launched == .confirming, let ticket = launchTicket else { return false }
+        guard healthy, (try? await engine.checkpointStatus()) == .ready else {
+            await engine.refuseLaunch()
+            return false
+        }
+        if (try? await engine.reportLaunch()) != nil {
+            for _ in 0..<300 {
+                if marker.status() == .clear {
+                    guard gate.cancel(ticket) else { break }
+                    launchTicket = nil
+                    launched = .normal
+                    return true
+                }
+                if !marker.helperIsActive() { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        launched = .recovery
+        enterRecovery()
+        return false
+    }
+
+    // MARK: Looking for updates
+
+    public func check() async throws -> VerqodCheckResult {
+        try begin(.checking)
+        defer { settle() }
+        do { return try await engine.check() } catch { throw report(.failed) }
+    }
+
+    /// Whether this Mac's protection against older versions is ready.
+    public func protectionStatus() async -> VerqodCheckpointStatus { (try? await engine.checkpointStatus()) ?? .unavailable }
+
+    /// First-time setup or repair. macOS asks the user to approve it.
+    public func performProtectionOperation(_ operation: VerqodCheckpointOperation) async throws {
+        guard [.provision, .resumeProvisioning, .repairEvidence].contains(operation) else { throw report(.failed) }
+        try begin(.checking)
+        defer { settle() }
+        do { try await engine.perform(operation) } catch { throw report(.protectionUnavailable) }
+        guard await protectionStatus() == .ready else { throw report(.protectionUnavailable) }
+    }
+
+    // MARK: Installing
+
+    /// Installs after the user agreed. When it succeeds the app quits, so a
+    /// normal return only means that the restart has begun.
+    ///
+    /// `save` runs after all admitted work has finished and before the helper
+    /// starts. Store everything there, check that it can be read back, and
+    /// return false if anything is in doubt.
+    public func install(_ offer: VerqodUpdateOffer, save: @escaping @MainActor () async -> Bool) async throws {
+        try begin(.downloading)
+        let task = Task { @MainActor in try await self.runInstallation(offer, save: save) }
+        installation = task
+        defer { installation = nil; settle() }
+        try await task.value
+    }
+
+    /// Stops an installation that has not been handed over yet. The updater
+    /// returns to idle only after the helper is proved to have stopped.
+    public func cancel() {
+        guard phase.canCancel else { return }
+        phase = .cancelling
+        installation?.cancel()
+    }
+
+    private func runInstallation(_ offer: VerqodUpdateOffer, save: @MainActor () async -> Bool) async throws {
+        if let reason = engine.manualReason() { throw report(.manualDownloadNeeded(reason: reason)) }
+        switch await protectionStatus() {
+        case .ready: break
+        case .unprovisioned: throw report(.protectionNotSetUp)
+        case .repairRequired: throw report(.protectionNeedsRepair)
+        case .unavailable: throw report(.protectionUnavailable)
+        }
+        let start: UpdaterStart
+        do { start = try await engine.prepare(offer) } catch { throw report(Task.isCancelled ? .cancelled : .failed) }
+        guard !Task.isCancelled else { throw report(.cancelled) }
+
+        let transaction = UUID()
+        do {
+            try prepareMarker()
+            guard try marker.begin(transaction: transaction) else { throw Problem.failed }
+        } catch {
+            // Another copy may own the marker, so leave it alone.
+            throw report(.failed)
+        }
+        advance(.finishingWork)
+        guard let ticket = await gate.drain(timeoutMilliseconds: 15_000) else {
+            throw await abandon(transaction, because: Task.isCancelled ? .cancelled : .workDidNotFinish)
+        }
+        guard !Task.isCancelled, await save(), !Task.isCancelled else {
+            let reason: Problem = Task.isCancelled ? .cancelled : .couldNotSave
+            _ = gate.cancel(ticket)
+            throw await abandon(transaction, because: reason)
+        }
+        advance(.verifying)
+        let pending: any UpdaterHandoff
+        do { pending = try await start(gate, ticket, transaction) } catch {
+            throw await abandon(transaction, because: Task.isCancelled ? .cancelled : .failed)
+        }
+        handoff = pending
+        guard !Task.isCancelled else {
+            guard await stop(pending) else { enterRecovery(); throw report(.outcomeUnknown) }
+            throw await abandon(transaction, because: .cancelled)
+        }
+        do { try pending.releaseForHostExit() } catch {
+            guard await stop(pending) else { enterRecovery(); throw report(.outcomeUnknown) }
+            throw await abandon(transaction, because: .failed)
+        }
+        phase = .restarting
+        engine.quit()
+        // Still here: something kept the app open. Stop our own helper, or leave everything closed.
+        try? await Task.detached { try await Task.sleep(nanoseconds: 5_000_000_000) }.value
+        guard await stop(pending) else { enterRecovery(); throw report(.outcomeUnknown) }
+        throw await abandon(transaction, because: .workDidNotFinish)
+    }
+
+    private func stop(_ pending: any UpdaterHandoff) async -> Bool {
+        guard await Task.detached(operation: { pending.abortWhileHostAlive() }).value else { return false }
+        handoff = nil
+        return true
+    }
+
+    /// The marker goes only if the gate is open again, which the engine allows
+    /// only after a proved stop, and no helper is running.
+    private func abandon(_ transaction: UUID, because reason: Problem) async -> Problem {
+        if let permit = gate.admit() {
+            gate.finish(permit)
+            let marker = marker
+            let cleared = await Task.detached { !marker.helperIsActive() && (try? marker.finish(transaction: transaction)) == true }.value
+            if cleared { return report(reason) }
+        }
+        enterRecovery()
+        return report(.outcomeUnknown)
+    }
+
+    // MARK: Recovery
+
+    /// Opens the app's work again although an update was not finished. Updates
+    /// stay off, and the next launch returns to recovery.
+    public func continueWithoutFinishing() -> Bool {
+        guard launched == .recovery, let ticket = launchTicket, let lease = try? marker.claimHostAccess(), gate.cancel(ticket) else { return false }
+        hostAccess = lease
+        launchTicket = nil
+        return true
+    }
+
+    /// Finishes recovery after the user installed the official app again. macOS
+    /// asks for approval, and the helper verifies the app and the release. The
+    /// app must be reopened afterwards.
+    public func finishRecovery() async throws {
+        guard launched == .recovery, hostAccess == nil, !marker.helperIsActive() else { throw report(.notReady) }
+        let marker = marker, engine = engine
+        do {
+            switch marker.status() {
+            case .pending(let transaction):
+                let claim = try marker.claimRecovery(transaction: transaction)
+                try await engine.confirmRecovery(transaction)
+                guard try marker.finishRecovery(claim) else { throw Problem.failed }
+            case .unavailable:
+                let claim = try marker.claimMalformedRecovery()
+                try await engine.confirmRecovery(caseID: claim.caseID, markerDigest: claim.markerDigest)
+                guard try marker.finishMalformedRecovery(claim) else { throw Problem.failed }
+            case .clear: throw Problem.notReady
+            }
+        } catch { throw report(.failed) }
+        problem = nil
+    }
+
+    // MARK: State
+
+    private func begin(_ next: Phase) throws {
+        guard phase == .idle else { throw phase == .recovery ? Problem.notReady : Problem.busy }
+        guard launched == .normal, marker.status() == .clear, !marker.helperIsActive() else { throw report(.notReady) }
+        problem = nil
+        phase = next
+    }
+    private func advance(_ next: Phase) { if phase != .cancelling { phase = next } }
+    private func settle() { if phase != .recovery { phase = .idle } }
+    private func enterRecovery() { phase = .recovery }
+    private func report(_ value: Problem) -> Problem { problem = value; return value }
+}
+
+// MARK: Engine seam
+
+protocol UpdaterHandoff: Sendable {
+    func releaseForHostExit() throws
+    func abortWhileHostAlive() -> Bool
+}
+extension VerqodHostHandoff: UpdaterHandoff {}
+
+typealias UpdaterStart = @Sendable (UpdateAdmissionGate, UpdateAdmissionGate.Drain, UUID) async throws -> any UpdaterHandoff
+
+/// The parts that need a signed app, so the order of steps can be tested without one.
+protocol UpdaterEngine: Sendable {
+    func check() async throws -> VerqodCheckResult
+    func checkpointStatus() async throws -> VerqodCheckpointStatus
+    func perform(_ operation: VerqodCheckpointOperation) async throws
+    func manualReason() -> String?
+    func prepare(_ offer: VerqodUpdateOffer) async throws -> UpdaterStart
+    func confirmRecovery(_ transaction: UUID) async throws
+    func confirmRecovery(caseID: UUID, markerDigest: Data) async throws
+    func reportLaunch() async throws
+    func refuseLaunch() async
+    @MainActor func quit()
+}
+
+private struct LiveEngine: UpdaterEngine {
+    let client: VerqodHostClient
+
+    func check() async throws -> VerqodCheckResult { try await client.check() }
+    func checkpointStatus() async throws -> VerqodCheckpointStatus { try await client.checkpointStatus() }
+    func perform(_ operation: VerqodCheckpointOperation) async throws {
+        _ = try await client.performCheckpointOperation(operation, evidence: client.fetchCheckpointEvidence(for: operation))
+    }
+    func manualReason() -> String? {
+        if case .manual(_, let reason) = client.preflight() { return reason }
+        return nil
+    }
+    func prepare(_ offer: VerqodUpdateOffer) async throws -> UpdaterStart {
+        let prepared = try await client.prepare(offer)
+        return { gate, ticket, transaction in
+            try await Task.detached { try client.start(prepared, gate: gate, drain: ticket, transaction: transaction) }.value
+        }
+    }
+    func confirmRecovery(_ transaction: UUID) async throws {
+        try await client.confirmManualRecovery(transaction: transaction, evidence: client.fetchCheckpointEvidence())
+    }
+    func confirmRecovery(caseID: UUID, markerDigest: Data) async throws {
+        try await client.confirmMalformedMarkerRecovery(caseID: caseID, markerDigest: markerDigest, evidence: client.fetchCheckpointEvidence())
+    }
+    func reportLaunch() async throws { try await VerqodCandidateStartup.reportAfterSuccessfulStartup() }
+    func refuseLaunch() async {
+        do { try await VerqodCandidateStartup.refuseAfterFailedStartup(configuration: client.configuration) }
+        catch { try? await Task.sleep(nanoseconds: 3_000_000_000) } // stay visible to the helper for a moment
+        exit(1)
+    }
+    @MainActor func quit() { NSApplication.shared.terminate(nil) }
+}
+
+extension VerqodHostClient {
+    /// Asks the verified helper, which alone can see the protected state. Changes nothing.
+    public func checkpointStatus() async throws -> VerqodCheckpointStatus {
+        try await Task.detached { try readCheckpointStatus() }.value
+    }
+    private func readCheckpointStatus() throws -> VerqodCheckpointStatus {
+        let process = Process(), done = DispatchSemaphore(value: 0)
+        process.executableURL = try verifiedHelperExecutable()
+        process.arguments = ["--checkpoint-status"]
+        process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in done.signal() }
+        try process.run()
+        guard done.wait(timeout: .now() + 15) == .success else {
+            process.terminate()
+            throw UpdateError.checkpointUnavailable
+        }
+        guard process.terminationReason == .exit else { throw UpdateError.checkpointUnavailable }
+        switch VerqodStockHelper.ExitCode(rawValue: process.terminationStatus) {
+        case .done: return .ready
+        case .unprovisioned: return .unprovisioned
+        case .repairRequired: return .repairRequired
+        default: return .unavailable
+        }
+    }
+}
