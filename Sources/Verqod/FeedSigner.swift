@@ -1,0 +1,272 @@
+import Foundation
+import CryptoKit
+import AppleArchive
+import System
+import Darwin
+
+/// Why a key or feed command stopped. No case carries key material.
+package enum FeedError: Error, Equatable, CustomStringConvertible {
+    case keyFileExists, keyInsideRepository, keyFileUnsafe, keyUnreadable, cannotWrite(String)
+    case sameKeyForBothRoles, wrongOnlineKey, wrongRootKey
+    case feedUnreadable(String), noAuthorization, productMismatch
+    case refused(String)
+
+    package var description: String {
+        switch self {
+        case .keyFileExists: return "A file already exists there. A key is never overwritten."
+        case .keyInsideRepository: return "That folder belongs to a Git repository. Keep private keys outside it, so they can't be committed."
+        case .keyFileUnsafe: return "The key file must be a regular file that only you can read (mode 600)."
+        case .keyUnreadable: return "The key file does not hold a Verqod private key."
+        case .cannotWrite(let name): return "\(name) could not be written."
+        case .sameKeyForBothRoles: return "The root key and the release key must be two different keys."
+        case .wrongOnlineKey: return "This release key is not the one the current authorization allows."
+        case .wrongRootKey: return "This root key did not sign the feed's current authorization. Installed apps would refuse the new one."
+        case .feedUnreadable(let name): return "\(name) in the feed folder is damaged or not signed by the expected key."
+        case .noAuthorization: return "The feed has no authorization.json yet. Run verqod authorize first."
+        case .productMismatch: return "The feed belongs to a different app."
+        case .refused(let reason): return reason
+        }
+    }
+}
+
+/// Ed25519 private keys as small text files, so that a vault, a removable disk
+/// or a CI secret can hold them. The key itself is never printed.
+package enum SigningKeyFile {
+    /// Creates a key and returns its public half as Base64.
+    package static func create(at file: URL) throws -> String {
+        let file = file.standardizedFileURL
+        var folder = file.deletingLastPathComponent().resolvingSymlinksInPath()
+        while true {
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) { throw FeedError.keyInsideRepository }
+            if folder.path == "/" { break }
+            folder.deleteLastPathComponent()
+        }
+        let key = Curve25519.Signing.PrivateKey()
+        let descriptor = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw errno == EEXIST ? FeedError.keyFileExists : FeedError.cannotWrite(file.lastPathComponent) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            guard fchmod(descriptor, 0o600) == 0 else { throw FeedError.keyFileUnsafe }
+            try handle.write(contentsOf: Data((key.rawRepresentation.base64EncodedString() + "\n").utf8))
+            try handle.synchronize()
+        } catch { unlink(file.path); throw FeedError.cannotWrite(file.lastPathComponent) }
+        return key.publicKey.rawRepresentation.base64EncodedString()
+    }
+
+    static func load(_ file: URL) throws -> Curve25519.Signing.PrivateKey {
+        let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { throw FeedError.keyFileUnsafe }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var node = stat()
+        guard fstat(descriptor, &node) == 0, node.st_mode & S_IFMT == S_IFREG, node.st_uid == geteuid(), node.st_mode & 0o077 == 0
+            else { throw FeedError.keyFileUnsafe }
+        guard node.st_size <= 256, let data = try? handle.readToEnd(),
+              let raw = Data(base64Encoded: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
+              let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { throw FeedError.keyUnreadable }
+        return key
+    }
+
+    /// The public half of an existing key file, as Base64.
+    package static func publicKey(of file: URL) throws -> String { try load(file).publicKey.rawRepresentation.base64EncodedString() }
+}
+
+/// Signs the two small files an app downloads to look for updates.
+///
+/// A feed folder holds `authorization.json`, `manifest.json` and `history/`.
+/// Every signed file is kept in `history/`, which is never overwritten; the two
+/// current files are replaced only after the new one passed the same verifier
+/// the app uses. Nothing is uploaded.
+package enum FeedSigner {
+    package struct Signed: Codable, Equatable, Sendable {
+        package let file: String, epoch: UInt64, sequence: UInt64, expires: String
+    }
+    static let authorizationName = "authorization.json", manifestName = "manifest.json"
+    static let day: Int64 = 86400
+
+    /// Lets one release key sign a new range of releases.
+    package static func authorize(product: String, rootKey: URL, releasePublicKey: String, days: Int, count: UInt64 = 1000,
+                                  feed: URL, now: Date = Date()) throws -> Signed {
+        guard (1...90).contains(days) else { throw FeedError.refused("An authorization lasts 1 to 90 days.") }
+        guard (1...1000).contains(count) else { throw FeedError.refused("One authorization covers 1 to 1000 manifests.") }
+        guard isSafeProduct(product) else { throw FeedError.refused("The product must be the app's bundle identifier.") }
+        let root = try SigningKeyFile.load(rootKey)
+        guard let release = Data(base64Encoded: releasePublicKey), (try? Curve25519.Signing.PublicKey(rawRepresentation: release)) != nil
+            else { throw FeedError.refused("The release public key is not the Base64 text that verqod keygen printed.") }
+        guard release != root.publicKey.rawRepresentation else { throw FeedError.sameKeyForBothRoles }
+        let time = Int64(now.timeIntervalSince1970)
+        let authority = try RootKeyAuthority(product: product, rootPublicKey: root.publicKey.rawRepresentation, minimumEpoch: 1, minimumSequence: 1)
+        let previous = try currentAuthorization(feed, authority: authority)
+        let epoch = (previous?.epoch ?? 0) + 1, first = (previous?.maximumSequence ?? 0) + 1
+        let payload = try KeyAuthorization(schema: 1, product: product, channel: "stable", epoch: epoch, onlinePublicKey: release,
+                                           minimumSequence: first, maximumSequence: first + count - 1, issuedAt: time,
+                                           expiresAt: time + Int64(days) * day).canonicalBytes()
+        let envelope = try SignedEnvelope(keyID: sha256Hex(root.publicKey.rawRepresentation), payload: payload,
+                                          signature: root.signature(for: KeyAuthorization.signingBytes(payload))).canonicalBytes()
+        _ = try authority.verify(envelope: envelope, now: time, previous: previous)
+        try publish(envelope, name: authorizationName, history: "epoch/\(epoch)/authorization-\(sha256Hex(payload)).json", feed: feed)
+        return Signed(file: authorizationName, epoch: epoch, sequence: first, expires: text(time + Int64(days) * day))
+    }
+
+    /// Signs the manifest of one archive. Run it again for the same archive to renew it.
+    package static func sign(archive: URL, releaseKey: URL, days: Int, feed: URL, now: Date = Date()) throws -> Signed {
+        guard (1...30).contains(days) else { throw FeedError.refused("A manifest lasts 1 to 30 days.") }
+        guard let bytes = try? Data(contentsOf: archive) else { throw FeedError.refused("The archive can't be read.") }
+        return try sign(bytes: bytes, app: sealedApp(in: bytes), releaseKey: releaseKey, days: days, feed: feed, now: now)
+    }
+
+    /// What the archive says about itself, from the configuration sealed in the app.
+    struct SealedApp {
+        let product: String, version: String, minimumOS: String, releaseBase: String, assetPrefix: String
+        let build: UInt64, minimumEpoch: UInt64, minimumSequence: UInt64
+        let rootPublicKey: Data
+    }
+
+    static func sign(bytes: Data, app: SealedApp, releaseKey: URL, days: Int, feed: URL, now: Date) throws -> Signed {
+        let key = try SigningKeyFile.load(releaseKey), time = Int64(now.timeIntervalSince1970)
+        let authority = try RootKeyAuthority(product: app.product, rootPublicKey: app.rootPublicKey,
+                                             minimumEpoch: app.minimumEpoch, minimumSequence: app.minimumSequence)
+        guard let envelope = try read(authorizationName, in: feed) else { throw FeedError.noAuthorization }
+        let grant: VerifiedKeyAuthorization, terms: KeyAuthorization
+        do {
+            grant = try authority.verify(envelope: envelope, now: time, previous: nil)
+            terms = try JSONDecoder().decode(KeyAuthorization.self, from: JSONDecoder().decode(SignedEnvelope.self, from: envelope).payload)
+        } catch UpdateError.invalidValidity { throw FeedError.refused("The authorization has expired. Run verqod authorize with the root key.") }
+        catch UpdateError.wrongProductOrChannel { throw FeedError.productMismatch }
+        catch UpdateError.invalidConfiguration { throw FeedError.refused("The app requires a newer authorization than the one in this feed.") }
+        catch { throw FeedError.feedUnreadable(authorizationName) }
+        guard terms.onlinePublicKey == key.publicKey.rawRepresentation else { throw FeedError.wrongOnlineKey }
+
+        let previous = try lastManifest(feed, product: app.product, rootPublicKey: app.rootPublicKey)
+        let sha256 = sha256Hex(bytes)
+        if let previous {
+            let order = (try StableVersion(previous.version), try StableVersion(app.version))
+            if order.0 == order.1 || previous.build == app.build {
+                guard previous.version == app.version, previous.build == app.build, previous.sha256 == sha256
+                    else { throw FeedError.refused("Version \(previous.version) (build \(previous.build)) was already published with different contents. Use a new version and build.") }
+            } else if order.1 < order.0 || app.build < previous.build {
+                throw FeedError.refused("Version \(app.version) (build \(app.build)) is older than the published \(previous.version) (build \(previous.build)).")
+            }
+        }
+        let sequence = max(terms.minimumSequence, (previous?.sequence ?? 0) + 1)
+        guard sequence <= terms.maximumSequence else { throw FeedError.refused("The authorization's manifests are used up. Run verqod authorize with the root key.") }
+        // Never outlive the authorization: the app would refuse such a manifest.
+        let expires = min(time + Int64(days) * day, terms.expiresAt)
+        let payload = try ReleaseManifest(product: app.product, channel: "stable", version: app.version, build: app.build, sequence: sequence,
+                                          issuedAt: time, expiresAt: expires, minimumOS: app.minimumOS,
+                                          assetURL: app.releaseBase + "v" + app.version + "/" + app.assetPrefix + app.version + ".aar",
+                                          assetSize: UInt64(bytes.count), sha256: sha256).canonicalBytes()
+        let signed = try SignedEnvelope(keyID: sha256Hex(key.publicKey.rawRepresentation), payload: payload,
+                                        signature: key.signature(for: ReleaseManifest.signingBytes(payload))).canonicalBytes()
+        // The same decision an installed older version will make.
+        let result = try grant.verifyRelease(envelope: signed, now: time, checkpoint: .firstUse) { online, floor, checkpoint in
+            try UpdatePolicy(product: app.product, channel: "stable", officialBuild: true, publicKey: online, installedVersion: "0.0.0",
+                             installedBuild: 1, runningOS: app.minimumOS, releaseBase: app.releaseBase, assetPrefix: app.assetPrefix,
+                             assetExtension: "aar", maximumArchiveSize: UInt64(ArchiveLimits.production.maximumTotalBytes),
+                             minimumSequence: max(app.minimumSequence, floor), checkpoint: checkpoint)
+        }
+        switch result {
+        case .available(let release): _ = try ArchiveIntegrity.verify(bytes, for: release, now: time)
+        case .noInstallableUpdate where app.build == 1: break // the very first build has no older one to update
+        default: throw FeedError.refused("Verqod's own verifier does not offer this manifest as an update.")
+        }
+        try publish(signed, name: manifestName, history: "epoch/\(terms.epoch)/manifest-\(sequence)-\(sha256Hex(payload)).json", feed: feed)
+        return Signed(file: manifestName, epoch: terms.epoch, sequence: sequence, expires: text(expires))
+    }
+
+    // MARK: Reading
+
+    static func sealedApp(in bytes: Data) throws -> SealedApp {
+        guard let root = firstEntryName(bytes), let archive = try? UpdatePackager.readBack(bytes, root: root),
+              let info = archive.entries.first(where: { $0.components == [root, "Contents", "Info.plist"] })?.data,
+              let plist = try? PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any],
+              let config = plist["VerqodConfiguration"] as? [String: Any], IntegrationDiagnostics.missingKeys(config).isEmpty,
+              let product = config["HostBundleIdentifier"] as? String, let version = config["HostVersion"] as? String,
+              let build = config["HostBuild"] as? UInt64, let base = config["ReleaseBase"] as? String, let prefix = config["AssetPrefix"] as? String,
+              let epoch = config["MinimumEpoch"] as? UInt64, let sequence = config["MinimumSequence"] as? UInt64,
+              let key = (config["RootPublicKey"] as? String).flatMap({ Data(base64Encoded: $0) })
+            else { throw FeedError.refused("This is not an archive that verqod pack wrote.") }
+        guard let system = minimumOS(plist["LSMinimumSystemVersion"] as? String)
+            else { throw FeedError.refused("The app's Info.plist needs LSMinimumSystemVersion, such as 14.0.") }
+        return SealedApp(product: product, version: version, minimumOS: system, releaseBase: base, assetPrefix: prefix, build: build,
+                         minimumEpoch: epoch, minimumSequence: sequence, rootPublicKey: key)
+    }
+
+    /// "14" and "14.0" mean 14.0.0; the manifest needs all three numbers.
+    static func minimumOS(_ text: String?) -> String? {
+        guard var parts = text?.split(separator: ".", omittingEmptySubsequences: false).map(String.init), (1...3).contains(parts.count) else { return nil }
+        while parts.count < 3 { parts.append("0") }
+        let full = parts.joined(separator: ".")
+        return (try? StableVersion(full)) == nil ? nil : full
+    }
+
+    private static func firstEntryName(_ bytes: Data) -> String? {
+        guard bytes.count <= ArchiveLimits.production.maximumTotalBytes * 2, let stream = ArchiveByteStream.temporaryFileStream() else { return nil }
+        defer { try? stream.close() }
+        // The first header is tiny; the full archive is read and checked afterwards.
+        guard let written = try? bytes.prefix(65536).withUnsafeBytes({ try stream.write(from: $0) }), written > 0,
+              (try? stream.seek(toOffset: 0, relativeTo: .start)) == 0,
+              let decoder = ArchiveStream.decodeStream(readingFrom: stream, threadCount: 1) else { return nil }
+        defer { try? decoder.close() }
+        guard let header = try? decoder.readHeader(), case .string(_, let path)? = header.field(forKey: ArchiveHeader.FieldKey("PAT")) else { return nil }
+        return path
+    }
+
+    private static func read(_ name: String, in feed: URL) throws -> Data? {
+        let file = feed.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        guard let data = try? Data(contentsOf: file), data.count <= 96 * 1024 else { throw FeedError.feedUnreadable(name) }
+        return data
+    }
+
+    /// The newest authorization ever signed for this feed. History decides, not
+    /// the current file, so a lost or restored file can't restart the numbering.
+    private static func currentAuthorization(_ feed: URL, authority: RootKeyAuthority) throws -> KeyAuthorizationCheckpoint? {
+        try grants(feed, authority: authority).last?.checkpoint
+    }
+
+    private static func grants(_ feed: URL, authority: RootKeyAuthority) throws -> [VerifiedKeyAuthorization] {
+        let files = recorded("authorization-", in: feed)
+        if files.isEmpty, [authorizationName, manifestName].contains(where: { FileManager.default.fileExists(atPath: feed.appendingPathComponent($0).path) }) {
+            throw FeedError.feedUnreadable("history")
+        }
+        return try files.map { file in
+            do {
+                let bytes = try Data(contentsOf: file)
+                let issued = try JSONDecoder().decode(KeyAuthorization.self, from: JSONDecoder().decode(SignedEnvelope.self, from: bytes).payload).issuedAt
+                return try authority.verifyHistorical(envelope: bytes, acceptedAt: issued)
+            }
+            catch UpdateError.invalidSignature { throw FeedError.wrongRootKey }
+            catch UpdateError.wrongProductOrChannel { throw FeedError.productMismatch }
+            catch { throw FeedError.feedUnreadable(file.lastPathComponent) }
+        }.sorted { $0.checkpoint.epoch < $1.checkpoint.epoch }
+    }
+
+    /// The newest manifest ever signed for this feed, authenticated with the authorization it was signed under.
+    private static func lastManifest(_ feed: URL, product: String, rootPublicKey: Data) throws -> ReleaseManifest? {
+        let authority = try RootKeyAuthority(product: product, rootPublicKey: rootPublicKey, minimumEpoch: 1, minimumSequence: 1)
+        let known = try grants(feed, authority: authority)
+        return try recorded("manifest-", in: feed).map { file -> ReleaseManifest in
+            guard let bytes = try? Data(contentsOf: file), known.contains(where: { (try? $0.historicalManifest(bytes)) != nil })
+                else { throw FeedError.feedUnreadable(file.lastPathComponent) }
+            return try JSONDecoder().decode(ReleaseManifest.self, from: JSONDecoder().decode(SignedEnvelope.self, from: bytes).payload)
+        }.max { $0.sequence < $1.sequence }
+    }
+
+    private static func recorded(_ prefix: String, in feed: URL) -> [URL] {
+        let folder = feed.appendingPathComponent("history/epoch")
+        return ((try? FileManager.default.subpathsOfDirectory(atPath: folder.path)) ?? [])
+            .map { folder.appendingPathComponent($0) }.filter { $0.lastPathComponent.hasPrefix(prefix) }
+    }
+
+    // MARK: Writing
+
+    private static func publish(_ bytes: Data, name: String, history: String, feed: URL) throws {
+        let record = feed.appendingPathComponent("history/" + history)
+        do {
+            try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try UpdatePackager.write(bytes, to: record)
+            try bytes.write(to: feed.appendingPathComponent(name), options: .atomic)
+        } catch { throw FeedError.cannotWrite(name) }
+    }
+    private static func text(_ time: Int64) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(time))) }
+}

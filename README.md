@@ -111,7 +111,26 @@ After you sign, notarize and staple the app, `verqod pack` writes the archive fo
 swift run -c release verqod pack path/to/MyApp.app --output releases
 ```
 
-It prints the size, SHA-256 and address that the release manifest needs. Before writing, it unpacks the archive and runs doctor on the copy. Creating keys and signing the manifest are not part of the tool yet.
+It prints the size, SHA-256 and address that the release manifest needs. Before writing, it unpacks the archive and runs doctor on the copy.
+
+### Sign the update feed
+
+Make two keys once. Keep the root key offline, for example on a removable disk; the release key signs everyday releases:
+
+```sh
+swift run verqod keygen --output /Volumes/Offline/root
+swift run verqod keygen --output ~/keys/release
+```
+
+Let the release key sign for up to 90 days, then sign each release for up to 30 days:
+
+```sh
+swift run verqod authorize --product com.example.MyApp --root-key /Volumes/Offline/root \
+  --release-public-key <printed by keygen> --feed feed
+swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key ~/keys/release --feed feed
+```
+
+Upload `authorization.json` and `manifest.json` together, and keep the `history` folder. Run `sign` again for the same archive before the 30 days end. Key files are not encrypted, so store them where only you can read them.
 
 ### Use it with an AI coding agent
 
