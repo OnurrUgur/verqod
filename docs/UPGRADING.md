@@ -35,7 +35,7 @@ Never lower a security floor, change the root key or change the helper's identif
 
 ## Versions
 
-### Unreleased
+### 0.2.0
 
 From 0.1.2: no public API was removed. If you keep your own helper and update flow, change nothing. To switch to the ready-made parts:
 

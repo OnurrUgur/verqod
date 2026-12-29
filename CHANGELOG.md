@@ -4,6 +4,8 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 - New command line tool, `verqod doctor <App.app>`: explains offline what is missing before Verqod can update an app. It changes nothing and needs no keys.
 - `verqod pack <App.app> --output <folder>` writes the update archive, reads it back with the engine's reader and runs doctor on the unpacked copy. It never overwrites a file and signs nothing.
 - `verqod keygen`, `verqod authorize` and `verqod sign` make the keys and the signed feed, keep every signed file in `history/`, and check each result with the verifier the app uses.
@@ -11,7 +13,7 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - `VerqodUpdater` runs the app's side of an update: launch checks, setup, installation, cancelling and recovery. It has no window yet; an app binds its own view to it.
 - `verqod init` and `verqod seal` add the helper and the sealed configuration to a built app and sign both. `Examples/SampleApp` is a complete small app that updates itself.
 - New guide: [how to move to a new version](docs/UPGRADING.md). Every release now says what to change.
-- An isolated Keynod test build updated itself over the internet, with the archive on GitHub Releases and the signed metadata on a separate HTTPS host.
+- The signed sample app and an isolated Keynod test build updated themselves over the internet, with the archive on GitHub Releases and the signed metadata on a separate HTTPS host.
 
 ## [0.1.2] - 2026-12-29
 
@@ -36,7 +38,8 @@ First public developer preview. Not for production updates.
 - A new release may raise its security floors (epoch, sequence, launchable build) but never lower them.
 - Offline verifier example.
 
-[Unreleased]: https://github.com/OnurrUgur/verqod/compare/0.1.2...HEAD
+[Unreleased]: https://github.com/OnurrUgur/verqod/compare/0.2.0...HEAD
+[0.2.0]: https://github.com/OnurrUgur/verqod/compare/0.1.2...0.2.0
 [0.1.2]: https://github.com/OnurrUgur/verqod/compare/0.1.1...0.1.2
 [0.1.1]: https://github.com/OnurrUgur/verqod/releases/tag/0.1.1
 [0.1.0]: https://github.com/OnurrUgur/verqod/releases/tag/0.1.0

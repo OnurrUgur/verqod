@@ -18,7 +18,7 @@ With your own Swift package, pin an exact version:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.1.2")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.2.0")
 ],
 targets: [
     .executableTarget(
