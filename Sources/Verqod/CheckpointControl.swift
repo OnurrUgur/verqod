@@ -6,6 +6,8 @@ import Darwin
 /// Only an explicit user-requested setup or repair may initiate a control
 /// operation. There is no reset/delete operation, and the helper independently
 /// verifies a fresh pinned peer, exact signed evidence, and local consent.
+/// The two `confirm` cases belong to `confirmManualRecovery` and
+/// `confirmMalformedMarkerRecovery`; `performCheckpointOperation` refuses them.
 public enum VerqodCheckpointOperation:String,Sendable {
     case provision,resumeProvisioning,repairEvidence,confirmManualRecovery,confirmMalformedMarkerRecovery
     var prompt:String {

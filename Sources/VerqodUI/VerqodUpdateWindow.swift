@@ -54,8 +54,8 @@ public final class VerqodUpdateWindow: NSObject, NSWindowDelegate {
     /// One sentence after an interrupted update was cleared up, or nil. Show it once after launch.
     public var repairMessage: String? {
         switch model.updater.repair {
-        case .keptPreviousVersion: return String(format: model.texts.keptPreviousVersion, model.installedVersion)
-        case .finishedUpdate: return String(format: model.texts.finishedUpdate, model.installedVersion)
+        case .keptPreviousVersion: return model.texts.keptPreviousVersion.filled(model.installedVersion)
+        case .finishedUpdate: return model.texts.finishedUpdate.filled(model.installedVersion)
         case nil: return nil
         }
     }

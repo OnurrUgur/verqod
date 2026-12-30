@@ -82,7 +82,7 @@ func checkForUpdates(configuration: VerqodConfiguration) async throws {
     switch try await client.check() {
     case .available(let offer):
         print("Version \(offer.version) is available (\(offer.downloadBytes) bytes)")
-        // Ask the user first, then: prepare → drain the gate → start → normal exit.
+        // Ask the user, then let VerqodUpdater or VerqodUpdateWindow install it.
     case .upToDate, .noInstallableUpdate:
         print("No newer version to install")
     case .requiresNewerOS(let minimum):
@@ -201,7 +201,7 @@ Consider Verqod if you want a small, rootless updater that you can read in full,
 | Real Intel Macs, automatic installation | **Not tested yet.** The unit tests run on Intel for every pull request |
 | Production app | **None yet** |
 
-The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. The universal sample app test used the code of 1.0. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. The universal sample app test ran shortly before 1.0. The fixes of a last review came after it and are covered by unit tests only. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 
@@ -243,7 +243,7 @@ No. The App Store updates its own apps, and Verqod relies on macOS code signing,
 
 ### Does it collect any data?
 
-No. Verqod contacts only the update addresses you compile into your app and contains no analytics.
+No. Verqod contacts only the update addresses you compile into your app and contains no analytics. macOS itself may ask Apple about a notarization while Verqod checks a new version.
 
 ### Is Verqod ready for production?
 

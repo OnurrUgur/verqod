@@ -25,7 +25,7 @@ final class InterruptedUpdateTests: XCTestCase {
     /// Writes the journal as the helper does, up to the given phase.
     private func interrupt(at phase: RecoveryPhase?) throws {
         try? FileManager.default.removeItem(at: journalFolder)
-        if marker.status() == .clear { XCTAssertTrue(try marker.begin(transaction: transaction)) }
+        if marker.status() == .clear { XCTAssertTrue(try marker.begin(transaction: transaction, application: app, codeDigest: InterruptedUpdate.digest(old))) }
         guard let phase else { return }
         let prior = identity(old, 1), candidate = identity(new, 2), journal = DurableRecoveryJournal(directory: journalFolder)
         try FileManager.default.createDirectory(at: journalFolder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -64,7 +64,7 @@ final class InterruptedUpdateTests: XCTestCase {
         }
     }
     func testAVersionInstalledByHandOpensAsUsual() throws {
-        for phase: RecoveryPhase? in [nil, .swapping, .swapped, .rollbackIntent] {
+        for phase in [RecoveryPhase.swapping, .swapped, .rollbackIntent] {
             try interrupt(at: phase)
             assertFinished(open(other), .keptPreviousVersion, "\(String(describing: phase))")
         }
@@ -115,6 +115,12 @@ final class InterruptedUpdateTests: XCTestCase {
         }
         XCTAssertEqual(marker.status(), .clear)
     }
+    func testWithoutAnyRecordTheRunningVersionProvesItselfOnce() throws {
+        XCTAssertTrue(try marker.begin(transaction: transaction))
+        guard case .needsConfirmation(let confirmation) = open(new) else { return XCTFail("nothing says who started the update") }
+        XCTAssertTrue(confirmation.finish())
+        XCTAssertEqual(marker.status(), .clear)
+    }
     func testDoubtLeavesTheDecisionToTheUser() throws {
         try interrupt(at: .swapped)
         assertUnresolved(open(nil), "the running app can't be verified")
@@ -142,13 +148,13 @@ final class InterruptedUpdateTests: XCTestCase {
         let copy = folder.appendingPathComponent("Downloads/Demo.app")
         try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
         func openCopy(_ codeID: String) -> InterruptedUpdate.Outcome { InterruptedUpdate(marker: marker, application: copy) { codeID }.resolve() }
-        XCTAssertTrue(try marker.begin(transaction: transaction, application: app))
+        XCTAssertTrue(try marker.begin(transaction: transaction, application: app, codeDigest: InterruptedUpdate.digest(old)))
         try interrupt(at: .swapped)
         assertUnresolved(openCopy(old), "an old copy in Downloads")
         XCTAssertTrue(FileManager.default.fileExists(atPath: journalFolder.path))
         // The updated copy itself still decides, and so does the last copy that is left.
         assertFinished(open(new, alreadyHealthy: true), .finishedUpdate, "the updated copy")
-        XCTAssertTrue(try marker.begin(transaction: transaction, application: app))
+        XCTAssertTrue(try marker.begin(transaction: transaction, application: app, codeDigest: InterruptedUpdate.digest(old)))
         try interrupt(at: .swapped)
         try FileManager.default.removeItem(at: app)
         assertFinished(openCopy(old), .keptPreviousVersion, "the updated copy was deleted")
@@ -156,9 +162,12 @@ final class InterruptedUpdateTests: XCTestCase {
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         let earlier = UUID()
         XCTAssertTrue(try marker.begin(transaction: earlier, application: app)); XCTAssertTrue(try marker.finish(transaction: earlier))
-        try interrupt(at: nil)
+        XCTAssertTrue(try marker.begin(transaction: transaction))
         XCTAssertNil(marker.otherCopy(than: copy, transaction: transaction))
-        assertFinished(openCopy(old), .keptPreviousVersion, "old note")
+        do {
+            guard case .needsConfirmation(let confirmation) = openCopy(old) else { return XCTFail("old note") }
+            XCTAssertTrue(confirmation.finish())
+        }
         // The same bundle through a link, and a disk that is not connected.
         let link = folder.appendingPathComponent("Link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app.deletingLastPathComponent())
@@ -237,7 +246,7 @@ final class InterruptedUpdateTests: XCTestCase {
             func refuseLaunch() async {}
             func quit() {}
             var application: URL? { nil }
-            func runningCodeDigest() -> String? { nil }
+            func runningCodeDigest() -> String? { String(repeating: "a", count: 64) }
             func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome { resolve(marker, alreadyHealthy) }
             func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
         }

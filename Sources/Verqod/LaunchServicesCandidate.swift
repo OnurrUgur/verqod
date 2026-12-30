@@ -95,6 +95,10 @@ final class LaunchServicesCandidate {
               !app.isTerminated,app.processIdentifier>0 else{throw UpdateError.invalidSignature}
         return app.processIdentifier
     }
+    /// Throws from `check` as soon as the launched process has ended, so nobody
+    /// waits minutes for a version that crashed. It decides nothing: only
+    /// `stoppedProof` permits a rollback.
+    func exitWatch()->ProcessExitWatch {ProcessExitWatch(pid:app.processIdentifier)}
     /// A terminated object represents the actual returned application
     /// instance, not a new process that happens to reuse a numeric PID.
     /// Also refuse rollback while any other registered instance remains.
@@ -115,6 +119,29 @@ final class LaunchServicesCandidate {
             do {try await Task.sleep(nanoseconds:min(50_000_000,deadline-now))}
             catch{return false}
         }while true
+    }
+}
+
+/// Kernel notice of a process's end. It also works while the main thread is
+/// blocked, when `NSRunningApplication` does not update.
+final class ProcessExitWatch {
+    private let queue:Int32
+    private var ended=false
+    init(pid:pid_t) {
+        queue=kqueue()
+        guard queue>=0 else{return}
+        _=fcntl(queue,F_SETFD,FD_CLOEXEC)
+        var event=Darwin.kevent(ident:UInt(max(pid,0)),filter:Int16(EVFILT_PROC),flags:UInt16(EV_ADD|EV_ONESHOT),fflags:UInt32(NOTE_EXIT),data:0,udata:nil)
+        // Without a watch the ordinary time limit still applies.
+        if pid<=0 || kevent(queue,&event,1,nil,0,nil) != 0 {ended=pid<=0 || errno==ESRCH}
+    }
+    deinit{if queue>=0{close(queue)}}
+    func check()throws {
+        if !ended,queue>=0 {
+            var event=Darwin.kevent(),now=timespec()
+            ended=kevent(queue,nil,0,&event,1,&now)==1
+        }
+        if ended{throw UpdateError.invalidTransition}
     }
 }
 

@@ -25,7 +25,7 @@ final class KeyAuthorityTests: XCTestCase {
     private func manifest(_ key: Curve25519.Signing.PrivateKey, sequence: UInt64, expires: Int64? = nil, issued: Int64? = nil) throws -> Data {
         let m = ReleaseManifest(product: "test.example.app", channel: "stable", version: "0.6.0", build: 6,
             sequence: sequence, issuedAt: issued ?? now-30, expiresAt: expires ?? now+1800, minimumOS: "14.0.0",
-            assetURL: "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.dmg",
+            assetURL: "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.aar",
             assetSize: 10, sha256: String(repeating: "a", count: 64))
         let bytes = try m.canonicalBytes()
         return try SignedEnvelope(keyID: sha256Hex(key.publicKey.rawRepresentation), payload: bytes,

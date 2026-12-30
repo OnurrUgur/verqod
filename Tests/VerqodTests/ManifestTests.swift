@@ -15,7 +15,7 @@ final class ManifestTests: XCTestCase {
     private func manifest(version: String = "0.6.0", build: UInt64 = 6, sequence: UInt64 = 10, product: String = "test.example.app", channel: String = "stable", issuedAt: Int64? = nil, expiresAt: Int64? = nil, minimumOS: String = "14.0.0", url: String? = nil, size: UInt64 = 3, sha: String = String(repeating: "a", count: 64)) -> ReleaseManifest {
         ReleaseManifest(schema: 1, product: product, channel: channel, version: version, build: build, sequence: sequence,
                         issuedAt: issuedAt ?? now - 60, expiresAt: expiresAt ?? now + 3600, minimumOS: minimumOS,
-                        assetURL: url ?? "https://github.com/example/product/releases/download/v\(version)/Example-\(version).dmg", assetSize: size, sha256: sha)
+                        assetURL: url ?? "https://github.com/example/product/releases/download/v\(version)/Example-\(version).aar", assetSize: size, sha256: sha)
     }
     private func verify(_ m: ReleaseManifest, _ p: UpdatePolicy? = nil) throws -> UpdateAvailability {
         let bytes = try m.canonicalBytes()
@@ -70,7 +70,7 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(checkpoint.sequence, 10)
     }
     func testOnlyExpectedAssetURLAccepted() throws {
-        for url in ["http://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.dmg", "https://evil.example/Example-0.6.0.dmg", "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.dmg?x=1", "https://github.com/example/product/releases/download/v0.6.0/../v0.5.0/Example-0.5.0.dmg", "https://github.com@example.org/example/product/releases/download/v0.6.0/Example-0.6.0.dmg"] { XCTAssertThrowsError(try verify(manifest(url: url))) { XCTAssertEqual($0 as? UpdateError, .invalidAsset) } }
+        for url in ["http://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.aar", "https://evil.example/Example-0.6.0.aar", "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.aar?x=1", "https://github.com/example/product/releases/download/v0.6.0/../v0.5.0/Example-0.5.0.aar", "https://github.com@example.org/example/product/releases/download/v0.6.0/Example-0.6.0.aar"] { XCTAssertThrowsError(try verify(manifest(url: url))) { XCTAssertEqual($0 as? UpdateError, .invalidAsset) } }
     }
     func testRejectsInvalidSizeAndDigest() throws {
         for item in [manifest(size: 0), manifest(size: 64 * 1024 * 1024 + 1), manifest(sha: "aaa"), manifest(sha: String(repeating: "G", count: 64))] { XCTAssertThrowsError(try verify(item)) { XCTAssertEqual($0 as? UpdateError, .invalidAsset) } }
@@ -115,7 +115,7 @@ final class ManifestTests: XCTestCase {
         let p = try UpdatePolicy(product: "test.example.app", channel: "stable", officialBuild: true,
                                  publicKey: key.publicKey.rawRepresentation, installedVersion: "0.5.0", installedBuild: 5,
                                  runningOS: "14.4.0", releaseBase: base, assetPrefix: "Keynod-", minimumSequence: 1, checkpoint: .firstUse)
-        let m = manifest(url: base + "v0.6.0/\u{212A}eynod-0.6.0.dmg")
+        let m = manifest(url: base + "v0.6.0/\u{212A}eynod-0.6.0.aar")
         XCTAssertThrowsError(try verify(m, p)) { XCTAssertEqual($0 as? UpdateError, .invalidAsset) }
     }
     func testCanonicallyEquivalentNonASCIIProductRejected() throws {
@@ -147,7 +147,7 @@ final class ManifestTests: XCTestCase {
 
     func testAssetAndDowngradeValidatedBeforeOSAvailability() throws {
         guard case .noInstallableUpdate = try verify(manifest(version: "0.4.0", build: 6, minimumOS: "15.0.0")) else { return XCTFail("Must not offer downgrade") }
-        XCTAssertThrowsError(try verify(manifest(minimumOS: "15.0.0", url: "https://evil.example/a.dmg"))) { XCTAssertEqual($0 as? UpdateError, .invalidAsset) }
+        XCTAssertThrowsError(try verify(manifest(minimumOS: "15.0.0", url: "https://evil.example/a.aar"))) { XCTAssertEqual($0 as? UpdateError, .invalidAsset) }
     }
     func testMinimumSequenceAppliesToFreshInstall() throws {
         XCTAssertThrowsError(try verify(manifest(sequence: 9), policy(minimumSequence: 10))) { XCTAssertEqual($0 as? UpdateError, .replayedManifest) }

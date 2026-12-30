@@ -60,8 +60,10 @@ public final class UpdateAdmissionGate: @unchecked Sendable {
     }
     /// Wait without blocking the caller's actor. Timeout/cancellation reopens
     /// admission while preserving every active request; no forced interruption.
+    /// It waits at most 30 seconds, also when you ask for more.
     public func drain(timeoutMilliseconds:Int) async -> Drain? {
-        guard (1...30_000).contains(timeoutMilliseconds),!Task.isCancelled,
+        let timeoutMilliseconds=min(timeoutMilliseconds,30_000)
+        guard timeoutMilliseconds>0,!Task.isCancelled,
               let ticket=beginDrain() else{return nil}
         let deadline=DispatchTime.now().uptimeNanoseconds+UInt64(timeoutMilliseconds)*1_000_000
         while !Task.isCancelled {

@@ -2,6 +2,11 @@ import Foundation
 import Security
 import Darwin
 
+extension Bundle {
+    /// Where the running app really is. The checks refuse a path with a symbolic link in it.
+    static var runningApplicationURL: URL { main.bundleURL.resolvingSymlinksInPath().standardizedFileURL }
+}
+
 /// Works out, at the next launch, what an update left behind when the power
 /// failed or the helper stopped.
 ///
@@ -48,7 +53,8 @@ struct InterruptedUpdate {
             }
             // Without a journal, for example because the app was moved, only the
             // version that started the update is certainly not a new, unproved one.
-            let unproved = record.map { $0.isUnconfirmed(running) } ?? marker.startedBy(transaction).map { $0 != running } ?? false
+            // When even that is not known, the version proves itself once.
+            let unproved = record.map { $0.isUnconfirmed(running) } ?? (marker.startedBy(transaction) != running)
             guard unproved else {
                 guard (try? marker.finishRecovery(claim)) == true else { return .unresolved }
                 return .finished(record?.candidate.codeDigest == running ? .finishedUpdate : .keptPreviousVersion)
@@ -72,7 +78,7 @@ struct InterruptedUpdate {
 
     /// The running process and the app on disk, both checked against the compiled policy.
     static func verifiedCodeID(policy: ApplicationBundlePolicy) -> String? {
-        guard let bundle = try? ApplicationBundleVerifier.verify(at: Bundle.main.bundleURL, policy: policy),
+        guard let bundle = try? ApplicationBundleVerifier.verify(at: Bundle.runningApplicationURL, policy: policy),
               let identity = try? OfficialIdentity(teamID: policy.teamID, bundleID: policy.bundleID) else { return nil }
         var code: SecCode?, requirement: SecRequirement?
         guard SecRequirementCreateWithString("(\(identity.requirement)) and cdhash H\"\(bundle.codeID)\"" as CFString, [], &requirement) == errSecSuccess,

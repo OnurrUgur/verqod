@@ -18,7 +18,7 @@ struct NestedHelperIdentity {
     /// Verify the real running signed host and its sealed nested helper pin.
     /// Never accept a helper path, signing requirement or hash from a feed.
     static func fromRunningHost(policy:ApplicationBundlePolicy,helperName:String,helperExecutable:String,helperIdentifier:String)throws->Self {
-        let app=Bundle.main.bundleURL.standardizedFileURL
+        let app=Bundle.runningApplicationURL
         let host=try NotarizedApplicationVerifier.verify(at:app,policy:policy)
         let official=try OfficialIdentity(teamID:policy.teamID,bundleID:policy.bundleID)
         let exact="(\(official.requirement)) and cdhash H\"\(host.bundle.codeID)\""

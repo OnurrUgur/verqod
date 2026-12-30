@@ -24,7 +24,7 @@ extension VerqodConfiguration {
         guard let configuration = try sealed(in: plist, runningOS: ProcessInfo.processInfo.operatingSystemVersion) else { return nil }
         if plist["CFBundleIdentifier"] as? String == configuration.hostPolicy.bundleID {
             // The exact Developer ID identity, before the app contacts anything.
-            _ = try ApplicationBundleVerifier.verify(at: Bundle.main.bundleURL.resolvingSymlinksInPath(), policy: configuration.hostPolicy)
+            _ = try ApplicationBundleVerifier.verify(at: Bundle.runningApplicationURL, policy: configuration.hostPolicy)
         }
         return configuration
     }

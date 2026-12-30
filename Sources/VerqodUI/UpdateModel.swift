@@ -87,7 +87,7 @@ final class RecoveryModel: ObservableObject {
 
     init(updater: VerqodUpdater, texts: UpdateTexts, app: String, open: @escaping @MainActor () -> Void) {
         self.updater = updater; self.texts = texts; self.app = app; self.open = open
-        message = updater.otherCopy.map { String(format: texts.recoveryOtherCopy, app, $0) } ?? texts.recovery
+        message = updater.otherCopy.map { texts.recoveryOtherCopy.filled(app, $0) } ?? texts.recovery
     }
     func openWithoutUpdating() {
         if updater.continueWithoutFinishing() { open() } else { message = texts.recoveryBusy }
@@ -96,7 +96,7 @@ final class RecoveryModel: ObservableObject {
         guard !isWorking, !isDone else { return }
         isWorking = true
         defer { isWorking = false }
-        do { try await updater.finishRecovery(); isDone = true; message = String(format: texts.recoveryDone, app) }
+        do { try await updater.finishRecovery(); isDone = true; message = texts.recoveryDone.filled(app) }
         catch { message = texts.recoveryFailed }
     }
 }

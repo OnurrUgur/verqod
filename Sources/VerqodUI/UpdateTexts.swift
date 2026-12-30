@@ -3,6 +3,9 @@ import Verqod
 
 /// Every sentence of the window. English and Turkish are included; for another
 /// language, change the values of a copy and pass it to `VerqodUpdateWindow`.
+///
+/// `%@` stands for a name, version or size. They are filled in the order of the
+/// English text; one that is left out is skipped, and any other `%` is shown as it is.
 public struct UpdateTexts: Sendable {
     public var title = "Software Update"
     public var checking = "Looking for a new version…"
@@ -113,11 +116,20 @@ public struct UpdateTexts: Sendable {
         case .protectionNeedsRepair: return repairNeeded
         case .protectionUnavailable: return protectionUnavailable
         case .manualDownloadNeeded: return manualDownload
-        case .workDidNotFinish: return String(format: workDidNotFinish, app)
+        case .workDidNotFinish: return workDidNotFinish.filled(app)
         case .couldNotSave: return couldNotSave
         case .cancelled: return cancelled
-        case .outcomeUnknown: return String(format: outcomeUnknown, app)
+        case .outcomeUnknown: return outcomeUnknown.filled(app)
         case .busy, .notReady, .failed: return failed
         }
+    }
+}
+
+extension String {
+    /// Unlike `String(format:)`, it can't read values that were not given.
+    func filled(_ values: String...) -> String {
+        var parts = components(separatedBy: "%@"), result = parts.removeFirst(), rest = values[...]
+        for part in parts { result += (rest.popFirst() ?? "") + part }
+        return result
     }
 }

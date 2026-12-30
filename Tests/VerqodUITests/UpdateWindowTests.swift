@@ -34,9 +34,15 @@ final class UpdateWindowTests: XCTestCase {
         func refuseLaunch() async {}
         func quit() {}
         var application: URL? { nil }
-        func runningCodeDigest() -> String? { nil }
+        func runningCodeDigest() -> String? { String(repeating: "a", count: 64) }
         func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome { .unresolved }
         func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
+    }
+
+    func testTextsNeverReadValuesThatWereNotGiven() {
+        XCTAssertEqual("%@ %@ is available.".filled("Demo", "2.0"), "Demo 2.0 is available.")
+        XCTAssertEqual("%100 %@, %@ %d %".filled("Demo"), "%100 Demo,  %d %")
+        XCTAssertEqual("No name".filled("Demo"), "No name")
     }
 
     private var folder: URL!, engine: Engine!, updater: VerqodUpdater!, defaults: UserDefaults!, suite = ""

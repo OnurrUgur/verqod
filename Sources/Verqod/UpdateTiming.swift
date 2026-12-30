@@ -1,7 +1,7 @@
 /// Limits for steps whose work grows with the size of the app.
 enum UpdateTiming {
-    /// Every waiting function accepts at least this; one with a lower limit
-    /// would refuse at once instead of waiting.
+    /// No limit here is longer. A waiting function refuses a limit above its own
+    /// maximum at once, so each one that is given a limit from here must accept this.
     static let longestMilliseconds = 900_000
     /// For a restarted app to load its data and report that it works.
     static let restartMilliseconds = 300_000

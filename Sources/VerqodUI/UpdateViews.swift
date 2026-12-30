@@ -24,15 +24,15 @@ struct UpdateView: View {
     @ViewBuilder private var content: some View {
         switch model.screen {
         case .checking: heading(texts.checking); ProgressView().progressViewStyle(.linear).accessibilityLabel(texts.checking)
-        case .upToDate: heading(String(format: texts.upToDate, model.app)); note(model.installedVersion)
-        case .needsNewerOS(let version): heading(String(format: texts.needsNewerOS, version))
+        case .upToDate: heading(texts.upToDate.filled(model.app)); note(model.installedVersion)
+        case .needsNewerOS(let version): heading(texts.needsNewerOS.filled(version))
         case .checkFailed: message(texts.checkFailed)
-        case .updatesOff: message(String(format: texts.updatesOff, model.app))
+        case .updatesOff: message(texts.updatesOff.filled(model.app))
         case .offer:
             if let offer = model.offer {
-                heading(String(format: texts.available, model.app, offer.version))
-                note(String(format: texts.details, model.installedVersion, Int64(clamping: offer.downloadBytes).formatted(.byteCount(style: .file))))
-                note(String(format: texts.restartNote, model.app))
+                heading(texts.available.filled(model.app, offer.version))
+                note(texts.details.filled(model.installedVersion, Int64(clamping: offer.downloadBytes).formatted(.byteCount(style: .file))))
+                note(texts.restartNote.filled(model.app))
                 if let link = model.releaseNotes?(offer) { Link(texts.releaseNotes, destination: link) }
             }
         case .setup: message(texts.setupNeeded)

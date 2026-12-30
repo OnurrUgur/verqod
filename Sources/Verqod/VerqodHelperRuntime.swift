@@ -256,7 +256,8 @@ public enum VerqodHelperRuntime {
             // that branch even if the helper has not received a socket.
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:transaction,readinessSocket:listener.path)
             do {
-                let readyFD=try listener.accept(timeoutMilliseconds:UpdateTiming.restartMilliseconds)
+                let watch=launched.exitWatch()
+                let readyFD=try listener.accept(timeoutMilliseconds:UpdateTiming.restartMilliseconds,whileWaiting:watch.check)
                 defer{close(readyFD)}
                 let receipt=try CandidateReadinessChallenge(transaction:transaction,releaseDigest:staged.authenticatedReleaseDigest)
                     .authenticate(fd:readyFD,launched:launched,staged:staged)
@@ -285,7 +286,8 @@ public enum VerqodHelperRuntime {
             let listener=try LocalUpdateSocket.Listener()
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:install.transaction,
                 readinessSocket:listener.path,role:.prior)
-            let fd=try listener.accept(timeoutMilliseconds:UpdateTiming.restartMilliseconds)
+            let watch=launched.exitWatch()
+            let fd=try listener.accept(timeoutMilliseconds:UpdateTiming.restartMilliseconds,whileWaiting:watch.check)
             defer{close(fd)}
             let receipt=try CandidateReadinessChallenge(transaction:install.transaction,releaseDigest:staged.authenticatedReleaseDigest)
                 .authenticate(fd:fd,launched:launched,staged:staged,role:.prior)
