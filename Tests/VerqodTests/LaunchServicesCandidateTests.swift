@@ -82,6 +82,7 @@ final class LaunchServicesCandidateTests:XCTestCase {
         let late=await launched.waitUntilStopped(timeoutMilliseconds:5000)
         XCTAssertTrue(late)
         XCTAssertFalse(kept.isTerminated)
+        XCTAssertFalse(RegisteredInstanceQuiescence.hasEnded(kept),"its own process still runs")
     }
 
     /// A version that hands over to a second process of itself and ends.

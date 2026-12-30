@@ -150,7 +150,7 @@ final class RootlessInstallTransaction {
     func restorePriorAfterStoppedCandidate(_ stopped:StoppedBundleProof)->RootlessInstallOutcome {
         guard host != nil,stopped.transaction==transaction,stopped.bundle==staged.candidate.bundle,
               stopped.applicationURL.path==staged.installedAppURL.path,staged.prior.bundle.build>=minimumLaunchableBuild,
-              NSRunningApplication.runningApplications(withBundleIdentifier:staged.prior.bundle.bundleID).allSatisfy({$0.isTerminated})
+              RegisteredInstanceQuiescence.noneAlive(bundleID:staged.prior.bundle.bundleID)
             else{return .needsRecovery}
         do {
             try journal.withOperation(expectedTransaction:transaction){op in
@@ -158,7 +158,7 @@ final class RootlessInstallTransaction {
                 switch try op.recover(installed:installed,retained:retained,candidateProcess:.knownStopped){
                 case .rollbackRequired:
                     try op.beginRollback(installed:installed,retained:retained,candidateProcess:.knownStopped)
-                    guard NSRunningApplication.runningApplications(withBundleIdentifier:staged.prior.bundle.bundleID).allSatisfy({$0.isTerminated}),stopped.isStillStopped()
+                    guard RegisteredInstanceQuiescence.noneAlive(bundleID:staged.prior.bundle.bundleID),stopped.isStillStopped()
                         else{throw UpdateError.invalidTransition}
                     try exchange(installed:installed,retained:retained)
                 case .restorePriorReadiness:break
@@ -190,13 +190,14 @@ final class RootlessInstallTransaction {
                 case .restorePriorReadiness:break
                 case .rollbackRequired:
                     try op.beginRollback(installed:installed,retained:retained,candidateProcess:.knownStopped)
-                    guard RegisteredInstanceQuiescence.wait(bundleID:staged.prior.bundle.bundleID) else{throw UpdateError.invalidTransition}
+                    guard RegisteredInstanceQuiescence.wait(bundleID:staged.prior.bundle.bundleID),
+                          ProgramProcesses.running(staged.installedExecutable(role:.candidate))?.isEmpty==true else{throw UpdateError.invalidTransition}
                     try exchange(installed:installed,retained:retained)
                 default:throw UpdateError.invalidTransition
                 }
                 let pair=try staged.observePair()
                 guard pair.installed==staged.prior,pair.retained==staged.candidate,
-                      NSRunningApplication.runningApplications(withBundleIdentifier:staged.prior.bundle.bundleID).allSatisfy({$0.isTerminated})
+                      RegisteredInstanceQuiescence.noneAlive(bundleID:staged.prior.bundle.bundleID)
                     else{throw UpdateError.invalidSignature}
             }
             return .priorRestoredPendingHealth
@@ -247,7 +248,7 @@ final class RootlessInstallTransaction {
     func retireTerminalRetainedCopy(installedRole:InstalledBundleRole) {
         guard host != nil,
               NSRunningApplication.runningApplications(withBundleIdentifier:staged.prior.bundle.bundleID)
-                .allSatisfy({$0.isTerminated || $0.bundleURL?.standardizedFileURL.path==staged.installedAppURL.path})
+                .allSatisfy({RegisteredInstanceQuiescence.hasEnded($0) || $0.bundleURL?.standardizedFileURL.path==staged.installedAppURL.path})
             else{return}
         try? journal.withOperation(expectedTransaction:transaction){op in
             let expected:VerqodRecoveryStatus=installedRole == .candidate ? .committed:.restoredPrior

@@ -303,7 +303,8 @@ public enum VerqodHelperRuntime {
 public enum VerqodCandidateStartup {
     /// Unhealthy candidate remains live long enough for the helper to bind
     /// exact LaunchServices identity and authenticate an explicit refusal.
-    /// It never sends the success echo and must terminate after this returns.
+    /// It never sends the success echo and must terminate after this returns:
+    /// the helper waits 20 seconds for that before it leaves things as they are.
     public static func refuseAfterFailedStartup(configuration:VerqodConfiguration,
                                                 arguments:[String]=CommandLine.arguments) async throws {
         let indices=arguments.indices.filter{arguments[$0]=="--verqod-ready-socket"}
