@@ -82,6 +82,10 @@ public struct VerifiedApplicationBundle: Sendable, Equatable {
         version=policy.version; teamID=policy.teamID; bundleID=policy.bundleID; build=policy.build
         self.codeID=codeID; self.sliceCodeIDs=sliceCodeIDs; self.device=device; self.inode=inode
     }
+    #if DEBUG
+    /// Verified by nobody: for tests that launch a throwaway app.
+    static func unverifiedFixture(policy:ApplicationBundlePolicy)->Self {Self(policy:policy,codeID:"",sliceCodeIDs:[:],device:1,inode:1)}
+    #endif
 }
 
 public enum ApplicationBundleVerifier {

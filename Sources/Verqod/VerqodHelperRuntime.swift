@@ -252,8 +252,9 @@ public enum VerqodHelperRuntime {
                 return result
             }
             let listener=try LocalUpdateSocket.Listener()
-            // A launch error/timeout is an unknown outcome. No rollback in
-            // that branch even if the helper has not received a socket.
+            // Throws only when the outcome is unknown, such as a timeout. No
+            // rollback in that branch even if no socket was received. A new
+            // version that never started or already ended goes on below.
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:transaction,readinessSocket:listener.path)
             do {
                 let watch=launched.exitWatch()
