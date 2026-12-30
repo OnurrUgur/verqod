@@ -181,13 +181,22 @@ public final class VerqodUpdater: ObservableObject {
     /// Whether this Mac's protection against older versions is ready.
     public func protectionStatus() async -> VerqodCheckpointStatus { (try? await engine.checkpointStatus()) ?? .unavailable }
 
-    /// First-time setup or repair. macOS asks the user to approve it.
+    /// First-time setup or repair. macOS asks the user to approve it within 90
+    /// seconds. When it is not finished and can be tried again, the error is the
+    /// one that asked for it: `.protectionNotSetUp` or `.protectionNeedsRepair`.
     public func performProtectionOperation(_ operation: VerqodCheckpointOperation) async throws {
         guard [.provision, .resumeProvisioning, .repairEvidence].contains(operation) else { throw report(.failed) }
         await cleanup?.value // it keeps updates from starting
         try begin(.checking)
         defer { settle() }
-        do { try await engine.perform(operation) } catch { throw report(.protectionUnavailable) }
+        do { try await engine.perform(operation) } catch {
+            // Usually the user refused or missed the approval. Then nothing changed, and it can be tried again.
+            switch await protectionStatus() {
+            case .unprovisioned: throw report(.protectionNotSetUp)
+            case .repairRequired: throw report(.protectionNeedsRepair)
+            case .ready, .unavailable: throw report(.protectionUnavailable)
+            }
+        }
         guard await protectionStatus() == .ready else { throw report(.protectionUnavailable) }
     }
 

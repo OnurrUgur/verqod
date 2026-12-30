@@ -201,6 +201,7 @@ Consider Verqod if you want a small, rootless updater that you can read in full,
 | Interrupted update | On 30 December 2026, the helper was stopped right after the new version was in place, once in the sample app and once in Keynod. At the next launch the app finished the update by itself, and later deleted the old copy. A real power cut has not been tried |
 | A new version that crashes at once, or reports that it does not work | On 30 December 2026, the previous version was back within 10 seconds of the replacement and opened by itself, in both cases. The first tries failed and led to two fixes in 1.0; versions before 1.0 can keep the broken app |
 | Keynod with the code of 1.0 | On 30 December 2026, a signed and notarized test build of Keynod went through all of these with a synthetic vault: a normal update, both kinds of broken version and an interruption. The vault file was unchanged after each |
+| First-time setup | On 30 December 2026, the same Keynod test build, after this Mac's protection record had been removed, asked for the one-time setup, ran it after Touch ID and then installed the update. A missed approval changed nothing |
 | Real Intel Macs, automatic installation | **Not tested yet.** The unit tests run on Intel for every pull request |
 | Production app | **None yet** |
 

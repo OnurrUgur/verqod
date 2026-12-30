@@ -35,8 +35,8 @@ struct UpdateView: View {
                 note(texts.restartNote.filled(model.app))
                 if let link = model.releaseNotes?(offer) { Link(texts.releaseNotes, destination: link) }
             }
-        case .setup: message(texts.setupNeeded)
-        case .repair: message(texts.repairNeeded)
+        case .setup: message(model.approvalMissing ? texts.approvalMissing : texts.setupNeeded)
+        case .repair: message(model.approvalMissing ? texts.approvalMissing : texts.repairNeeded)
         case .problem(let problem): message(texts.explain(problem, app: model.app))
         case .working:
             heading(status)
