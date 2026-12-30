@@ -266,6 +266,10 @@ The API is stable and signed test apps update themselves with it. Keynod ships w
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md) and [how to move to a new version](docs/UPGRADING.md)
 
+## Package listing
+
+- [Swift Package Index](https://swiftpackageindex.com/OnurrUgur/verqod) — package catalog entry.
+
 ## Contributing
 
 Issues and pull requests are welcome. Fork the repository, make your change on a branch and open a pull request; `main` accepts changes only through pull requests that pass CI. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
