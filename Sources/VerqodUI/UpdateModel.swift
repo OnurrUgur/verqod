@@ -59,20 +59,29 @@ final class UpdateModel: ObservableObject {
     func install() async {
         guard let offer, isIdle else { return }
         screen = .working
-        do { try await updater.install(offer, save: save) } catch {
-            switch error as? VerqodUpdater.Problem ?? .failed {
-            case .protectionNotSetUp: screen = .setup
-            case .protectionNeedsRepair: screen = .repair
-            case let problem: screen = .problem(problem)
-            }
+        approvalMissing = false
+        do { try await updater.install(offer, save: save) } catch { show(error) }
+    }
+    private func show(_ error: Error) {
+        switch error as? VerqodUpdater.Problem ?? .failed {
+        case .protectionNotSetUp: screen = .setup
+        case .protectionNeedsRepair: screen = .repair
+        case let problem: screen = .problem(problem)
         }
     }
+    /// The setup screen is shown again because macOS got no approval.
+    @Published private(set) var approvalMissing = false
     /// The user already asked for this update, so a finished setup goes straight on.
     func setUpAndInstall() async {
         let operation: VerqodCheckpointOperation = screen == .repair ? .repairEvidence : .provision
         guard isIdle, screen == .setup || screen == .repair else { return }
         screen = .working
-        do { try await updater.performProtectionOperation(operation) } catch { screen = .problem(.protectionUnavailable); return }
+        do { try await updater.performProtectionOperation(operation) } catch {
+            approvalMissing = true
+            show(error)
+            return
+        }
+        approvalMissing = false
         await install()
     }
 }
