@@ -21,7 +21,7 @@ enum RegisteredInstanceQuiescence {
     }
 }
 
-/// Processes of this user that run one exact program file. The kernel answers,
+/// Processes that run one exact program file. The kernel answers,
 /// so it also sees a process that LaunchServices does not know or has forgotten.
 enum ProgramProcesses {
     /// Nil when the list can't be read; that is no proof of anything.
@@ -29,16 +29,20 @@ enum ProgramProcesses {
         // Compares the file itself: the same file can have several paths.
         var file=stat()
         guard stat(program.path,&file)==0 else{return nil}
-        let count=proc_listpids(UInt32(PROC_UID_ONLY),geteuid(),nil,0)
+        let count=proc_listpids(UInt32(PROC_ALL_PIDS),0,nil,0)
         guard count>0 else{return nil}
         // Room for processes that start between the two calls.
         var pids=[pid_t](repeating:0,count:Int(count)/MemoryLayout<pid_t>.size+256)
-        let filled=proc_listpids(UInt32(PROC_UID_ONLY),geteuid(),&pids,Int32(pids.count*MemoryLayout<pid_t>.size))
+        let filled=proc_listpids(UInt32(PROC_ALL_PIDS),0,&pids,Int32(pids.count*MemoryLayout<pid_t>.size))
         guard filled>0,Int(filled)<pids.count*MemoryLayout<pid_t>.size else{return nil}
         var buffer=[CChar](repeating:0,count:4*Int(MAXPATHLEN))
         return pids.prefix(Int(filled)/MemoryLayout<pid_t>.size).filter{pid in
+            guard pid>0,proc_pidpath(pid,&buffer,UInt32(buffer.count))>0 else{return false}
+            // The name first, so that programs elsewhere are never touched:
+            // one on a stalled network disk would block here.
+            guard (String(cString:buffer) as NSString).lastPathComponent.caseInsensitiveCompare(program.lastPathComponent) == .orderedSame else{return false}
             var node=stat()
-            return pid>0 && proc_pidpath(pid,&buffer,UInt32(buffer.count))>0 && stat(buffer,&node)==0 &&
+            return stat(buffer,&node)==0 &&
                 node.st_dev==file.st_dev && node.st_ino==file.st_ino
         }
     }
@@ -50,9 +54,12 @@ struct StoppedBundleProof {
     let transaction:UUID
     let bundle:VerifiedApplicationBundle
     let applicationURL:URL
-    fileprivate init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL){
-        self.transaction=transaction;self.bundle=bundle;self.applicationURL=applicationURL
+    private let program:URL
+    fileprivate init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL,program:URL){
+        self.transaction=transaction;self.bundle=bundle;self.applicationURL=applicationURL;self.program=program
     }
+    /// Verifying two large apps takes time, so ask again right before replacing.
+    func isStillStopped()->Bool {ProgramProcesses.running(program)?.isEmpty==true}
 }
 
 /// The instance returned by an actual, explicit LaunchServices request for
@@ -68,8 +75,11 @@ final class LaunchServicesCandidate {
     let applicationURL:URL
     /// Nil when LaunchServices answered that it did not start the app.
     private let app:NSRunningApplication?
+    /// Whether `app` was seen as exactly the app that was asked for.
+    private let identified:Bool
     private let program:URL
-    private init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL,program:URL,app:NSRunningApplication?){
+    private init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL,program:URL,app:NSRunningApplication?,identified:Bool){
+        self.identified=identified
         self.transaction=transaction;self.bundle=bundle;self.applicationURL=applicationURL;self.program=program;self.app=app
     }
 
@@ -79,20 +89,19 @@ final class LaunchServicesCandidate {
         let retained=role == .candidate ? staged.prior:staged.candidate
         guard pair.installed==expected,pair.retained==retained,
               !readinessSocket.isEmpty,readinessSocket.utf8.count<104 else{throw UpdateError.invalidTransition}
-        return try await launch(at:staged.installedAppURL,bundle:expected.bundle,transaction:transaction,
+        return try await launch(at:staged.installedAppURL,program:staged.installedExecutable(role:role),bundle:expected.bundle,transaction:transaction,
                                 arguments:["--verqod-ready-socket",readinessSocket])
     }
 
     #if DEBUG
-    static func launchFixture(at app:URL,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
-        try await launch(at:app,bundle:bundle,transaction:transaction,arguments:arguments)
+    static func launchFixture(at app:URL,program:URL?=nil,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
+        try await launch(at:app,program:program ?? Bundle(url:app)?.executableURL ?? app,bundle:bundle,transaction:transaction,arguments:arguments)
     }
     #endif
 
-    private static func launch(at url:URL,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
+    private static func launch(at url:URL,program:URL,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
         guard NSRunningApplication.runningApplications(withBundleIdentifier:bundle.bundleID).allSatisfy({$0.isTerminated})
             else{throw UpdateError.invalidTransition}
-        guard let program=Bundle(url:url)?.executableURL else{throw UpdateError.invalidSignature}
         let config=NSWorkspace.OpenConfiguration()
         config.activates=false
         config.createsNewApplicationInstance=false
@@ -109,13 +118,14 @@ final class LaunchServicesCandidate {
             // must preserve both bundles and require recovery on timeout.
             DispatchQueue.main.asyncAfter(deadline:.now()+60){latch.finish(.failure(UpdateError.invalidTransition))}
         }
+        var isExpected=false
         if let launched {
-            let isExpected=launched.bundleURL?.standardizedFileURL.path==url.standardizedFileURL.path && launched.bundleIdentifier==bundle.bundleID
+            isExpected=launched.bundleURL?.standardizedFileURL.path==url.standardizedFileURL.path && launched.bundleIdentifier==bundle.bundleID
             // An app that has already ended comes back without address and
             // identifier. A live one must be exactly the app that was asked for.
             guard isExpected || launched.isTerminated else{throw UpdateError.invalidSignature}
         }
-        return LaunchServicesCandidate(transaction:transaction,bundle:bundle,applicationURL:url,program:program,app:launched)
+        return LaunchServicesCandidate(transaction:transaction,bundle:bundle,applicationURL:url,program:program,app:launched,identified:isExpected)
     }
     /// Before readiness authentication require that the actual returned
     /// instance is live; the socket verifier checks PID, audit token, exact
@@ -137,7 +147,7 @@ final class LaunchServicesCandidate {
     /// while the kernel still sees a process of the installed program.
     func stoppedProof(timeoutMilliseconds:Int) async -> StoppedBundleProof? {
         guard await waitUntilStopped(timeoutMilliseconds:timeoutMilliseconds) else{return nil}
-        return StoppedBundleProof(transaction:transaction,bundle:bundle,applicationURL:applicationURL)
+        return StoppedBundleProof(transaction:transaction,bundle:bundle,applicationURL:applicationURL,program:program)
     }
     static let quietNanoseconds:UInt64=2_000_000_000
     func waitUntilStopped(timeoutMilliseconds:Int) async -> Bool {
@@ -149,8 +159,9 @@ final class LaunchServicesCandidate {
             let now=DispatchTime.now().uptimeNanoseconds
             if app?.isTerminated ?? true,NSRunningApplication.runningApplications(withBundleIdentifier:bundle.bundleID).allSatisfy({$0.isTerminated}),
                ProgramProcesses.running(program)?.isEmpty==true {
-                // Without a known instance nothing marks the end, so the quiet has to last.
-                if app != nil || now-(quietSince ?? now)>=Self.quietNanoseconds{return true}
+                // Without an instance that was seen as the right one nothing marks
+                // the end, and a successor may be starting: the quiet has to last.
+                if identified || now-(quietSince ?? now)>=Self.quietNanoseconds{return true}
                 quietSince=quietSince ?? now
             }else{quietSince=nil}
             if now>=deadline{return false}

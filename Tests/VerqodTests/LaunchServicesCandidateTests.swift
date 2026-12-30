@@ -48,6 +48,7 @@ final class LaunchServicesCandidateTests:XCTestCase {
                 XCTAssertThrowsError(try launched.exitWatch().check())
                 let proof=await launched.stoppedProof(timeoutMilliseconds:5000)
                 XCTAssertEqual(proof?.bundle,launched.bundle)
+                XCTAssertEqual(proof?.isStillStopped(),true)
             }
         }
     }
@@ -61,6 +62,16 @@ final class LaunchServicesCandidateTests:XCTestCase {
             XCTAssertNotNil(proof)
         }
     }
+    /// A version that hands over to a second process of itself and ends.
+    @MainActor
+    func testVersionWithARunningSuccessorIsNeverStopped() async throws {
+        try await launchApp(main:"if(fork()==0){setsid();sleep(8);}_exit(0);") { launched in
+            let early=await launched.stoppedProof(timeoutMilliseconds:3000)
+            XCTAssertNil(early)
+            let late=await launched.stoppedProof(timeoutMilliseconds:20000)
+            XCTAssertNotNil(late,"the successor has ended")
+        }
+    }
     @MainActor
     func testRunningProcessOfTheProgramIsNeverStopped() async throws {
         try await launchApp(main:"sleep(20);",plist:"<key>LSMinimumSystemVersion</key><string>99.0</string>") { launched in
@@ -72,6 +83,14 @@ final class LaunchServicesCandidateTests:XCTestCase {
             XCTAssertEqual(ProgramProcesses.running(program),[process.processIdentifier])
             let proof=await launched.stoppedProof(timeoutMilliseconds:3000)
             XCTAssertNil(proof)
+        }
+        // A process that starts after the proof is seen right before replacing.
+        try await launchApp(main:"sleep(20);",plist:"<key>LSMinimumSystemVersion</key><string>99.0</string>") { launched in
+            let observed=await launched.stoppedProof(timeoutMilliseconds:8000),proof=try XCTUnwrap(observed),process=Process()
+            process.executableURL=launched.applicationURL.appendingPathComponent("Contents/MacOS/Crash")
+            try process.run()
+            defer{process.terminate()}
+            XCTAssertFalse(proof.isStillStopped())
         }
     }
 
