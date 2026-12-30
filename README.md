@@ -197,11 +197,13 @@ Consider Verqod if you want a small, rootless updater that you can read in full,
 | Real HTTPS update feed | On 29 December 2026, a signed and notarized Keynod test build found, downloaded and installed an update from GitHub Releases, with its metadata on a separate HTTPS host |
 | Sample app, made with the `verqod` tool | On 29 December 2026, the signed and notarized sample app updated itself from GitHub Releases with the ready-made helper and `VerqodUpdater`, and kept its data. After a simulated unfinished update it opened in recovery. First-time setup on a new Mac was not part of this test |
 | Universal sample app with a framework and a second program | On 29 December 2026, the signed and notarized sample app with the ready-made window installed two updates in a row from GitHub Releases. The second one was started by a copy running under Rosetta. Its data was kept, and each installed app was identical to the signed build |
-| Interrupted update | On 29 December 2026, the helper stopped early after the new version was in place. At the next launch the app finished the update by itself, and later deleted the old copy. A real power cut has not been tried |
+| The code of 1.0 | On 30 December 2026, the signed and notarized universal sample app installed updates from GitHub Releases on Apple silicon. Each installed app was identical to the signed build, and its data was kept |
+| Interrupted update | On 30 December 2026, the helper was stopped right after the new version was in place. At the next launch the app finished the update by itself, and later deleted the old copy. A real power cut has not been tried |
+| A new version that crashes at once | On 30 December 2026, the previous version was back about 10 seconds after the replacement and opened by itself. The next good update then installed normally. The first try failed and led to a fix in 1.0; versions before 1.0 keep the broken app |
 | Real Intel Macs, automatic installation | **Not tested yet.** The unit tests run on Intel for every pull request |
 | Production app | **None yet** |
 
-The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. The universal sample app test ran shortly before 1.0. The fixes of a last review came after it and are covered by unit tests only. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. The universal sample app test with Rosetta ran shortly before 1.0, and the tests of 30 December with the code of 1.0; only the interrupted update ran just before its last fix. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 

@@ -14,8 +14,88 @@ final class LaunchServicesCandidateTests:XCTestCase {
         XCTAssertFalse(RegisteredInstanceQuiescence.wait(timeoutMilliseconds:100){false})
     }
 
+    /// Builds and launches a real throwaway app whose `main` is `body`.
     @MainActor
-    func testFastFixtureExitWithoutIdentityIsNeverAssumedSafe() async throws {
+    private func launchApp(main body:String,plist extra:String="",_ check:(LaunchServicesCandidate) async throws->Void) async throws {
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ls-crash-"+UUID().uuidString).resolvingSymlinksInPath()
+        defer{try? FileManager.default.removeItem(at:directory)}
+        let app=directory.appendingPathComponent("Crash.app"),macos=app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at:macos,withIntermediateDirectories:true)
+        let id="dev.verqod.tests.crash"+UUID().uuidString.lowercased().filter{$0 != "-"}
+        try Data("""
+        <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>\(id)</string>\
+        <key>CFBundleExecutable</key><string>Crash</string><key>CFBundlePackageType</key><string>APPL</string>\(extra)</dict></plist>
+        """.utf8).write(to:app.appendingPathComponent("Contents/Info.plist"))
+        let source=directory.appendingPathComponent("main.c")
+        try Data("#include <unistd.h>\nint main(void){\(body)}\n".utf8).write(to:source)
+        for command in [["/usr/bin/cc",source.path,"-o",macos.appendingPathComponent("Crash").path],["/usr/bin/codesign","-s","-",app.path]] {
+            let process=Process()
+            process.executableURL=URL(fileURLWithPath:command[0]);process.arguments=Array(command.dropFirst())
+            process.standardError=FileHandle.nullDevice
+            try process.run();process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus,0)
+        }
+        let policy=try ApplicationBundlePolicy(teamID:"ABCDE12345",bundleID:id,version:"1.0.0",build:1,executable:"Crash",entitlements:[:])
+        try await check(LaunchServicesCandidate.launchFixture(at:app,bundle:.unverifiedFixture(policy:policy),transaction:UUID(),arguments:["--verqod-ready-socket","/nowhere"]))
+    }
+
+    /// The case that kept a broken version installed: LaunchServices answers
+    /// with an app that has neither address nor identifier any more.
+    @MainActor
+    func testVersionThatEndsAtOnceCountsAsStopped() async throws {
+        for pause in ["","usleep(300000);"] {
+            try await launchApp(main:pause+"_exit(3);") { launched in
+                XCTAssertThrowsError(try launched.exitWatch().check())
+                let proof=await launched.stoppedProof(timeoutMilliseconds:5000)
+                XCTAssertEqual(proof?.bundle,launched.bundle)
+                XCTAssertEqual(proof?.isStillStopped(),true)
+            }
+        }
+    }
+    @MainActor
+    func testVersionThatMacOSRefusesToStartCountsAsStopped() async throws {
+        try await launchApp(main:"sleep(20);",plist:"<key>LSMinimumSystemVersion</key><string>99.0</string>") { launched in
+            XCTAssertThrowsError(try launched.exitWatch().check())
+            let tooShort=await launched.stoppedProof(timeoutMilliseconds:500)
+            XCTAssertNil(tooShort,"without an instance the quiet must last")
+            let proof=await launched.stoppedProof(timeoutMilliseconds:8000)
+            XCTAssertNotNil(proof)
+        }
+    }
+    /// A version that hands over to a second process of itself and ends.
+    @MainActor
+    func testVersionWithARunningSuccessorIsNeverStopped() async throws {
+        try await launchApp(main:"if(fork()==0){setsid();sleep(8);}_exit(0);") { launched in
+            let early=await launched.stoppedProof(timeoutMilliseconds:3000)
+            XCTAssertNil(early)
+            let late=await launched.stoppedProof(timeoutMilliseconds:20000)
+            XCTAssertNotNil(late,"the successor has ended")
+        }
+    }
+    @MainActor
+    func testRunningProcessOfTheProgramIsNeverStopped() async throws {
+        try await launchApp(main:"sleep(20);",plist:"<key>LSMinimumSystemVersion</key><string>99.0</string>") { launched in
+            // LaunchServices knows nothing of it; only the kernel does.
+            let program=launched.applicationURL.appendingPathComponent("Contents/MacOS/Crash"),process=Process()
+            process.executableURL=program
+            try process.run()
+            defer{process.terminate()}
+            XCTAssertEqual(ProgramProcesses.running(program),[process.processIdentifier])
+            let proof=await launched.stoppedProof(timeoutMilliseconds:3000)
+            XCTAssertNil(proof)
+        }
+        // A process that starts after the proof is seen right before replacing.
+        try await launchApp(main:"sleep(20);",plist:"<key>LSMinimumSystemVersion</key><string>99.0</string>") { launched in
+            let observed=await launched.stoppedProof(timeoutMilliseconds:8000),proof=try XCTUnwrap(observed),process=Process()
+            process.executableURL=launched.applicationURL.appendingPathComponent("Contents/MacOS/Crash")
+            try process.run()
+            defer{process.terminate()}
+            XCTAssertFalse(proof.isStillStopped())
+        }
+    }
+
+    @MainActor
+    func testFastSignedFixtureExitIsRecognizedAsStopped() async throws {
         let env=ProcessInfo.processInfo.environment
         guard env["NATIVE_UPDATER_TEST_LAUNCHSERVICES"]=="1",
               let original=env["NATIVE_UPDATER_TEST_SIGNED_BUNDLE"],let team=env["NATIVE_UPDATER_TEST_TEAM"],
@@ -30,18 +110,13 @@ final class LaunchServicesCandidateTests:XCTestCase {
         let policy=try ApplicationBundlePolicy(teamID:team,bundleID:id,version:"0.1.0",build:1,executable:exe,entitlements:[:])
         let evidence=try NotarizedApplicationVerifier.verify(at:app,policy:policy)
         let tx=UUID()
-        do {
-            let launched=try await LaunchServicesCandidate.launchFixture(at:app,bundle:evidence.bundle,transaction:tx,arguments:["--health"])
-            XCTAssertEqual(launched.transaction,tx)
-            XCTAssertEqual(launched.bundle,evidence.bundle)
-            let stopped=await launched.waitUntilStopped(timeoutMilliseconds:3000)
-            XCTAssertTrue(stopped)
-        } catch let error as UpdateError {
-            // A very short-lived app can disappear before LaunchServices
-            // delivers its instance metadata. Missing identity is UNKNOWN,
-            // not proof that the exact candidate stopped or may be restored.
-            XCTAssertEqual(error,.invalidSignature)
-        }
+        // The app has often ended before LaunchServices answers; then it comes
+        // back without an identity, which must still count as an ended launch.
+        let launched=try await LaunchServicesCandidate.launchFixture(at:app,bundle:evidence.bundle,transaction:tx,arguments:["--health"])
+        XCTAssertEqual(launched.transaction,tx)
+        XCTAssertEqual(launched.bundle,evidence.bundle)
+        let stopped=await launched.waitUntilStopped(timeoutMilliseconds:3000)
+        XCTAssertTrue(stopped)
     }
 
     @MainActor

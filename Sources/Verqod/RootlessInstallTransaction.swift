@@ -158,7 +158,7 @@ final class RootlessInstallTransaction {
                 switch try op.recover(installed:installed,retained:retained,candidateProcess:.knownStopped){
                 case .rollbackRequired:
                     try op.beginRollback(installed:installed,retained:retained,candidateProcess:.knownStopped)
-                    guard NSRunningApplication.runningApplications(withBundleIdentifier:staged.prior.bundle.bundleID).allSatisfy({$0.isTerminated})
+                    guard NSRunningApplication.runningApplications(withBundleIdentifier:staged.prior.bundle.bundleID).allSatisfy({$0.isTerminated}),stopped.isStillStopped()
                         else{throw UpdateError.invalidTransition}
                     try exchange(installed:installed,retained:retained)
                 case .restorePriorReadiness:break

@@ -20,7 +20,7 @@ The API is stable from here on. Not tried yet: an automatic installation on a re
 - `verqod renew` signs the newest release again without its archive, and `verqod status` warns before the feed ends. `Examples/feed-watch.yml` runs that check every day on GitHub.
 - New library `VerqodUI` with `VerqodUpdateWindow`: a finished window for searching, first-time setup, progress, cancelling, problems and recovery, in English and Turkish. An optional daily check opens it only for a new version.
 - `VerqodUpdater.downloadProgress` reports the finished part of a download.
-- When a new version crashes at its first start, the helper notices at once and brings the previous version back.
+- When a new version crashes at its first start, or macOS refuses to start it, the helper notices at once and brings the previous version back.
 - `VerqodHostClient.start` is `async` and has no default transaction, and `VerqodPreparedUpdate.discard()` deletes a download that is not used. `UpdateAdmissionGate.drain` waits 30 seconds when asked for more, and `UpdatePolicy` expects `aar` archives by default.
 - Installed apps with Verqod 0.2 or older refuse universal apps, frameworks, more programs, larger apps and the new file names. See the [upgrade guide](docs/UPGRADING.md).
 
