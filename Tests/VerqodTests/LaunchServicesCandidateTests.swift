@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import Foundation
 import Darwin
 @testable import Verqod
@@ -62,6 +63,28 @@ final class LaunchServicesCandidateTests:XCTestCase {
             XCTAssertNotNil(proof)
         }
     }
+    /// LaunchServices keeps an ended app as "quitting" while the helper runs,
+    /// because it counts the helper as part of the app. The kernel decides.
+    @MainActor
+    func testEndOfTheProcessCountsAlthoughLaunchServicesKeepsTheApp() async throws {
+        let policy=try ApplicationBundlePolicy(teamID:"ABCDE12345",bundleID:"dev.verqod.tests.kept",version:"1.0.0",build:1,executable:"sleep",entitlements:[:])
+        let process=Process()
+        process.executableURL=URL(fileURLWithPath:"/bin/sleep");process.arguments=["60"]
+        try process.run()
+        defer{process.terminate()}
+        // Any app that keeps running stands for one that LaunchServices keeps listing.
+        guard let kept=NSWorkspace.shared.runningApplications.first(where:{$0.bundleIdentifier=="com.apple.finder" && !$0.isTerminated}) else{throw XCTSkip("No Finder")}
+        let launched=LaunchServicesCandidate(fixture:kept,exit:ProcessExitWatch(pid:process.processIdentifier),
+            bundle:.unverifiedFixture(policy:policy),program:URL(fileURLWithPath:"/usr/bin/true"))
+        let early=await launched.waitUntilStopped(timeoutMilliseconds:300)
+        XCTAssertFalse(early)
+        process.terminate();process.waitUntilExit()
+        let late=await launched.waitUntilStopped(timeoutMilliseconds:5000)
+        XCTAssertTrue(late)
+        XCTAssertFalse(kept.isTerminated)
+        XCTAssertFalse(RegisteredInstanceQuiescence.hasEnded(kept),"its own process still runs")
+    }
+
     /// A version that hands over to a second process of itself and ends.
     @MainActor
     func testVersionWithARunningSuccessorIsNeverStopped() async throws {

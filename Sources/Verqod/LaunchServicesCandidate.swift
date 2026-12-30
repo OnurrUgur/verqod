@@ -15,9 +15,18 @@ enum RegisteredInstanceQuiescence {
         }while true
     }
     static func wait(bundleID:String)->Bool {
-        wait(timeoutMilliseconds:2000){
-            NSRunningApplication.runningApplications(withBundleIdentifier:bundleID).allSatisfy{$0.isTerminated}
-        }
+        wait(timeoutMilliseconds:2000){noneAlive(bundleID:bundleID)}
+    }
+    static func noneAlive(bundleID:String)->Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier:bundleID).allSatisfy(hasEnded)
+    }
+    /// LaunchServices counts the update helper as part of the app. It can keep
+    /// an app that has ended as "quitting" until the helper is gone as well, so
+    /// an entry whose process no longer exists has ended too.
+    static func hasEnded(_ app:NSRunningApplication)->Bool {
+        if app.isTerminated{return true}
+        let pid=app.processIdentifier
+        return pid>0 && kill(pid,0) != 0 && errno==ESRCH
     }
 }
 
@@ -75,11 +84,12 @@ final class LaunchServicesCandidate {
     let applicationURL:URL
     /// Nil when LaunchServices answered that it did not start the app.
     private let app:NSRunningApplication?
-    /// Whether `app` was seen as exactly the app that was asked for.
-    private let identified:Bool
+    /// The kernel's word that the launched process has ended; see
+    /// `RegisteredInstanceQuiescence.hasEnded` for why LaunchServices is not enough.
+    private let exit:ProcessExitWatch
     private let program:URL
-    private init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL,program:URL,app:NSRunningApplication?,identified:Bool){
-        self.identified=identified
+    private init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL,program:URL,app:NSRunningApplication?,exit:ProcessExitWatch){
+        self.exit=exit
         self.transaction=transaction;self.bundle=bundle;self.applicationURL=applicationURL;self.program=program;self.app=app
     }
 
@@ -94,14 +104,17 @@ final class LaunchServicesCandidate {
     }
 
     #if DEBUG
+    /// An instance that LaunchServices keeps listing, with a process of its own.
+    init(fixture app:NSRunningApplication,exit:ProcessExitWatch,bundle:VerifiedApplicationBundle,program:URL) {
+        transaction=UUID();self.bundle=bundle;applicationURL=program;self.app=app;self.exit=exit;self.program=program
+    }
     static func launchFixture(at app:URL,program:URL?=nil,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
         try await launch(at:app,program:program ?? Bundle(url:app)?.executableURL ?? app,bundle:bundle,transaction:transaction,arguments:arguments)
     }
     #endif
 
     private static func launch(at url:URL,program:URL,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
-        guard NSRunningApplication.runningApplications(withBundleIdentifier:bundle.bundleID).allSatisfy({$0.isTerminated})
-            else{throw UpdateError.invalidTransition}
+        guard RegisteredInstanceQuiescence.noneAlive(bundleID:bundle.bundleID) else{throw UpdateError.invalidTransition}
         let config=NSWorkspace.OpenConfiguration()
         config.activates=false
         config.createsNewApplicationInstance=false
@@ -118,14 +131,14 @@ final class LaunchServicesCandidate {
             // must preserve both bundles and require recovery on timeout.
             DispatchQueue.main.asyncAfter(deadline:.now()+60){latch.finish(.failure(UpdateError.invalidTransition))}
         }
-        var isExpected=false
+        let exit=ProcessExitWatch(pid:launched?.processIdentifier ?? -1)
         if let launched {
-            isExpected=launched.bundleURL?.standardizedFileURL.path==url.standardizedFileURL.path && launched.bundleIdentifier==bundle.bundleID
+            let isExpected=launched.bundleURL?.standardizedFileURL.path==url.standardizedFileURL.path && launched.bundleIdentifier==bundle.bundleID
             // An app that has already ended comes back without address and
             // identifier. A live one must be exactly the app that was asked for.
-            guard isExpected || launched.isTerminated else{throw UpdateError.invalidSignature}
+            guard isExpected || launched.isTerminated || exit.hasEnded else{throw UpdateError.invalidSignature}
         }
-        return LaunchServicesCandidate(transaction:transaction,bundle:bundle,applicationURL:url,program:program,app:launched,identified:isExpected)
+        return LaunchServicesCandidate(transaction:transaction,bundle:bundle,applicationURL:url,program:program,app:launched,exit:exit)
     }
     /// Before readiness authentication require that the actual returned
     /// instance is live; the socket verifier checks PID, audit token, exact
@@ -140,9 +153,9 @@ final class LaunchServicesCandidate {
     /// Throws from `check` as soon as the launched process has ended, so nobody
     /// waits minutes for a version that crashed. It decides nothing: only
     /// `stoppedProof` permits a rollback.
-    func exitWatch()->ProcessExitWatch {ProcessExitWatch(pid:app?.processIdentifier ?? -1)}
-    /// A terminated object represents the actual returned application
-    /// instance, not a new process that happens to reuse a numeric PID.
+    func exitWatch()->ProcessExitWatch {exit}
+    /// The watch and a terminated object both stand for the actual returned
+    /// instance, not for a new process that happens to reuse a numeric PID.
     /// Also refuse rollback while any other registered instance remains, or
     /// while the kernel still sees a process of the installed program.
     func stoppedProof(timeoutMilliseconds:Int) async -> StoppedBundleProof? {
@@ -157,11 +170,10 @@ final class LaunchServicesCandidate {
         repeat {
             if Task.isCancelled{return false}
             let now=DispatchTime.now().uptimeNanoseconds
-            if app?.isTerminated ?? true,NSRunningApplication.runningApplications(withBundleIdentifier:bundle.bundleID).allSatisfy({$0.isTerminated}),
+            if app?.isTerminated ?? true || exit.hasEnded,RegisteredInstanceQuiescence.noneAlive(bundleID:bundle.bundleID),
                ProgramProcesses.running(program)?.isEmpty==true {
-                // Without an instance that was seen as the right one nothing marks
-                // the end, and a successor may be starting: the quiet has to last.
-                if identified || now-(quietSince ?? now)>=Self.quietNanoseconds{return true}
+                // The version may be starting itself again, so the quiet has to last.
+                if now-(quietSince ?? now)>=Self.quietNanoseconds{return true}
                 quietSince=quietSince ?? now
             }else{quietSince=nil}
             if now>=deadline{return false}
@@ -185,13 +197,14 @@ final class ProcessExitWatch {
         if pid<=0 || kevent(queue,&event,1,nil,0,nil) != 0 {ended=pid<=0 || errno==ESRCH}
     }
     deinit{if queue>=0{close(queue)}}
-    func check()throws {
+    var hasEnded:Bool {
         if !ended,queue>=0 {
             var event=Darwin.kevent(),now=timespec()
-            ended=kevent(queue,nil,0,&event,1,&now)==1
+            ended=kevent(queue,nil,0,&event,1,&now)==1 && event.fflags&UInt32(NOTE_EXIT) != 0
         }
-        if ended{throw UpdateError.invalidTransition}
+        return ended
     }
+    func check()throws {if hasEnded{throw UpdateError.invalidTransition}}
 }
 
 /// Main-actor latch: never resume the awaiting helper twice if LaunchServices

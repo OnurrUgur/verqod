@@ -201,7 +201,10 @@ public final class VerqodUpdater: ObservableObject {
     /// return false if anything is in doubt.
     ///
     /// The app must be able to quit then: it has 15 seconds after
-    /// `NSApplication.terminate`. An app that asks the user in
+    /// `NSApplication.terminate`. AppKit does not quit while a sheet is open,
+    /// so close sheets in `save`, or set
+    /// `preventsApplicationTerminationWhenModal` to false on those that may
+    /// go. An app that asks the user in
     /// `applicationShouldTerminate` must not ask while `phase` is `.restarting`.
     public func install(_ offer: VerqodUpdateOffer, save: @escaping @MainActor () async -> Bool) async throws {
         await cleanup?.value

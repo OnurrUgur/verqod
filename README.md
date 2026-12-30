@@ -198,12 +198,13 @@ Consider Verqod if you want a small, rootless updater that you can read in full,
 | Sample app, made with the `verqod` tool | On 29 December 2026, the signed and notarized sample app updated itself from GitHub Releases with the ready-made helper and `VerqodUpdater`, and kept its data. After a simulated unfinished update it opened in recovery. First-time setup on a new Mac was not part of this test |
 | Universal sample app with a framework and a second program | On 29 December 2026, the signed and notarized sample app with the ready-made window installed two updates in a row from GitHub Releases. The second one was started by a copy running under Rosetta. Its data was kept, and each installed app was identical to the signed build |
 | The code of 1.0 | On 30 December 2026, the signed and notarized universal sample app installed updates from GitHub Releases on Apple silicon. Each installed app was identical to the signed build, and its data was kept |
-| Interrupted update | On 30 December 2026, the helper was stopped right after the new version was in place. At the next launch the app finished the update by itself, and later deleted the old copy. A real power cut has not been tried |
-| A new version that crashes at once | On 30 December 2026, the previous version was back about 10 seconds after the replacement and opened by itself. The next good update then installed normally. The first try failed and led to a fix in 1.0; versions before 1.0 keep the broken app |
+| Interrupted update | On 30 December 2026, the helper was stopped right after the new version was in place, once in the sample app and once in Keynod. At the next launch the app finished the update by itself, and later deleted the old copy. A real power cut has not been tried |
+| A new version that crashes at once, or reports that it does not work | On 30 December 2026, the previous version was back within 10 seconds of the replacement and opened by itself, in both cases. The first tries failed and led to two fixes in 1.0; versions before 1.0 can keep the broken app |
+| Keynod with the code of 1.0 | On 30 December 2026, a signed and notarized test build of Keynod went through all of these with a synthetic vault: a normal update, both kinds of broken version and an interruption. The vault file was unchanged after each |
 | Real Intel Macs, automatic installation | **Not tested yet.** The unit tests run on Intel for every pull request |
 | Production app | **None yet** |
 
-The signed tests ran by hand on one Apple silicon Mac. The Keynod test used the 0.1.2 library sources; the sample app test used a build shortly before 0.2.0. The universal sample app test with Rosetta ran shortly before 1.0, and the tests of 30 December with the code of 1.0; only the interrupted update ran just before its last fix. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
+The signed tests ran by hand on one Apple silicon Mac. Those of 29 December used versions before 1.0. Those of 30 December used the code of 1.0, except that the last fixes came after the sample app's tests; the Keynod tests ran after them. The tests do not prove that Verqod has no vulnerabilities, and no independent company has audited it.
 
 ## Known limitations
 

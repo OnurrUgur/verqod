@@ -539,8 +539,8 @@ final class CandidateReadinessChallenge {
         let challenge=try PeerWireIO.receiveAll(fd,count:80,deadline:deadline)
         try peer.stillMatches(fd)
         try PeerWireIO.sendAll(fd,refusalMessage(challenge),deadline:deadline)
+        // The helper hangs up right after this answer, so there is nobody left to check.
         guard try PeerWireIO.receiveAll(fd,count:80,deadline:deadline)==refusalAcknowledgement(challenge) else{throw UpdateError.invalidSignature}
-        try peer.stillMatches(fd)
     }
     /// Application side, ONLY after actual initialization and host-specific
     /// health checks. This transmits public challenge bytes and no vault data.
