@@ -1,5 +1,9 @@
 # Verqod: a rootless, dependency-free macOS auto-update library for Swift apps
 
+[![Verqod — The next version starts here. Native in-app updates for macOS.](docs/assets/verqod-banner.png)](https://xsphyrex.com/verqod/)
+
+[Website](https://xsphyrex.com/verqod/) · [Integration guide](docs/INTEGRATION.md) · [GitHub releases](https://github.com/OnurrUgur/verqod/releases)
+
 [![Swift CI](https://github.com/OnurrUgur/verqod/actions/workflows/ci.yml/badge.svg)](https://github.com/OnurrUgur/verqod/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
