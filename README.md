@@ -11,7 +11,7 @@
 
 **Verqod is an open-source Swift package that adds secure, user-approved in-app updates to macOS apps distributed outside the Mac App Store.** It verifies signed release metadata, the downloaded archive, and Apple code signing and notarization, then replaces and restarts the app without asking for an administrator password. It has no third-party package dependencies, no background daemon and no telemetry.
 
-> **Status: 1.0, a young project.** The API is stable and follows semantic versioning. Verqod has updated signed and notarized test apps over the internet, and [Keynod 0.6.0](https://github.com/OnurrUgur/keynod/releases/tag/v0.6.0) ships with Verqod 1.0.0. **A production upgrade between publicly released versions, automatic installation on physical Intel hardware, and an independent security audit have not yet been demonstrated.** Try it with a test build of your own app first, and always offer a manual download too. See [what has been tested](#what-has-been-tested), [known limitations](#known-limitations) and [how to report a problem](#report-a-problem).
+> **Status: 1.0, a young project.** The API is stable and follows semantic versioning. Verqod has updated signed and notarized test apps over the internet, but **no app in public use updates itself with it yet, nobody has tried an automatic installation on a real Intel Mac, and no independent company has audited it**. Try it with a test build of your own app first, and always offer a manual download too. See [what has been tested](#what-has-been-tested), [known limitations](#known-limitations) and [how to report a problem](#report-a-problem).
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Add it to your app](#add-verqod-to-your-app) · [Verqod or Sparkle?](#verqod-or-sparkle) · [FAQ](#frequently-asked-questions) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
@@ -27,7 +27,7 @@
 
 ## Who it is for
 
-Verqod is for developers of native macOS apps in Swift (SwiftUI or AppKit) who distribute with a Developer ID, outside the Mac App Store, and want a small update path they can read and audit. It was written for [Keynod](https://github.com/OnurrUgur/keynod), an open-source secrets vault for macOS, where an updater must never widen access to user secrets. Keynod 0.6.0 includes the updater; an upgrade to a later public version has not yet been demonstrated. Verqod does not depend on Keynod.
+Verqod is for developers of native macOS apps in Swift (SwiftUI or AppKit) who distribute with a Developer ID, outside the Mac App Store, and want a small update path they can read and audit. It was written for [Keynod](https://github.com/OnurrUgur/keynod), an open-source secrets vault for macOS, where an updater must never widen access to user secrets. Verqod does not depend on Keynod.
 
 ## Requirements
 
@@ -184,7 +184,7 @@ Verqod is a Swift library, not an MCP server. Claude Code, Codex, Cursor and sim
 
 | | Verqod | Sparkle |
 |---|---|---|
-| Maturity | New: stable API; Keynod 0.6.0 includes it, public upgrade not yet demonstrated | Production, widely used |
+| Maturity | New: stable API, not in public use yet | Production, widely used |
 | Language and scope | Swift package for one constrained update path | Full framework with UI, for Cocoa, SwiftUI, Qt and others |
 | Update interface | Optional ready-made window in English and Turkish | Included, customizable |
 | Apps that need administrator rights | Not supported by design; manual download instead | See the Sparkle documentation |
@@ -255,7 +255,7 @@ No. Verqod contacts only the update addresses you compile into your app and cont
 
 ### Is Verqod ready for production?
 
-The API is stable, signed test apps update themselves with it, and Keynod 0.6.0 includes it. A production upgrade between public releases and an independent audit have not yet been demonstrated. If you need something proven today, choose Sparkle. If you choose Verqod, test it with your own signed app, keep offering a manual download, and [report what goes wrong](#report-a-problem).
+The API is stable and signed test apps update themselves with it, but no app in public use does yet, and there has been no independent audit. If you need something proven today, choose Sparkle. If you choose Verqod, test it with your own signed app, keep offering a manual download, and [report what goes wrong](#report-a-problem).
 
 ## Report a problem
 
