@@ -75,11 +75,16 @@ final class LaunchServicesCandidate {
     let applicationURL:URL
     /// Nil when LaunchServices answered that it did not start the app.
     private let app:NSRunningApplication?
+    /// The kernel's word that the launched process has ended. LaunchServices
+    /// alone is not enough: it counts this helper as part of the app and keeps
+    /// an app that has ended as "quitting" until the helper is gone as well.
+    private let exit:ProcessExitWatch
     /// Whether `app` was seen as exactly the app that was asked for.
     private let identified:Bool
     private let program:URL
     private init(transaction:UUID,bundle:VerifiedApplicationBundle,applicationURL:URL,program:URL,app:NSRunningApplication?,identified:Bool){
         self.identified=identified
+        exit=ProcessExitWatch(pid:app?.processIdentifier ?? -1)
         self.transaction=transaction;self.bundle=bundle;self.applicationURL=applicationURL;self.program=program;self.app=app
     }
 
@@ -94,6 +99,10 @@ final class LaunchServicesCandidate {
     }
 
     #if DEBUG
+    /// An instance that LaunchServices keeps listing, with a process of its own.
+    init(fixture app:NSRunningApplication,exit:ProcessExitWatch,bundle:VerifiedApplicationBundle,program:URL) {
+        transaction=UUID();self.bundle=bundle;applicationURL=program;self.app=app;self.exit=exit;identified=true;self.program=program
+    }
     static func launchFixture(at app:URL,program:URL?=nil,bundle:VerifiedApplicationBundle,transaction:UUID,arguments:[String]) async throws -> LaunchServicesCandidate {
         try await launch(at:app,program:program ?? Bundle(url:app)?.executableURL ?? app,bundle:bundle,transaction:transaction,arguments:arguments)
     }
@@ -140,9 +149,9 @@ final class LaunchServicesCandidate {
     /// Throws from `check` as soon as the launched process has ended, so nobody
     /// waits minutes for a version that crashed. It decides nothing: only
     /// `stoppedProof` permits a rollback.
-    func exitWatch()->ProcessExitWatch {ProcessExitWatch(pid:app?.processIdentifier ?? -1)}
-    /// A terminated object represents the actual returned application
-    /// instance, not a new process that happens to reuse a numeric PID.
+    func exitWatch()->ProcessExitWatch {exit}
+    /// The watch and a terminated object both stand for the actual returned
+    /// instance, not for a new process that happens to reuse a numeric PID.
     /// Also refuse rollback while any other registered instance remains, or
     /// while the kernel still sees a process of the installed program.
     func stoppedProof(timeoutMilliseconds:Int) async -> StoppedBundleProof? {
@@ -157,7 +166,7 @@ final class LaunchServicesCandidate {
         repeat {
             if Task.isCancelled{return false}
             let now=DispatchTime.now().uptimeNanoseconds
-            if app?.isTerminated ?? true,NSRunningApplication.runningApplications(withBundleIdentifier:bundle.bundleID).allSatisfy({$0.isTerminated}),
+            if app?.isTerminated ?? true || exit.hasEnded,NSRunningApplication.runningApplications(withBundleIdentifier:bundle.bundleID).allSatisfy({$0.isTerminated}),
                ProgramProcesses.running(program)?.isEmpty==true {
                 // Without an instance that was seen as the right one nothing marks
                 // the end, and a successor may be starting: the quiet has to last.
@@ -185,13 +194,14 @@ final class ProcessExitWatch {
         if pid<=0 || kevent(queue,&event,1,nil,0,nil) != 0 {ended=pid<=0 || errno==ESRCH}
     }
     deinit{if queue>=0{close(queue)}}
-    func check()throws {
+    var hasEnded:Bool {
         if !ended,queue>=0 {
             var event=Darwin.kevent(),now=timespec()
-            ended=kevent(queue,nil,0,&event,1,&now)==1
+            ended=kevent(queue,nil,0,&event,1,&now)==1 && event.fflags&UInt32(NOTE_EXIT) != 0
         }
-        if ended{throw UpdateError.invalidTransition}
+        return ended
     }
+    func check()throws {if hasEnded{throw UpdateError.invalidTransition}}
 }
 
 /// Main-actor latch: never resume the awaiting helper twice if LaunchServices

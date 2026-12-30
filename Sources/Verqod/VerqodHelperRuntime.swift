@@ -269,7 +269,7 @@ public enum VerqodHelperRuntime {
             }catch {
                 // Do not kill an unready candidate. Only an actual observed
                 // terminated instance permits an automatic rollback.
-                guard let stopped=await launched.stoppedProof(timeoutMilliseconds:5000),
+                guard let stopped=await launched.stoppedProof(timeoutMilliseconds:20_000),
                       install.restorePriorAfterStoppedCandidate(stopped) == .priorRestoredPendingHealth
                     else{return .needsRecovery}
                 let result=await restoreReadiness(staged:staged,install:install)
