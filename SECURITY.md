@@ -1,6 +1,6 @@
 # Security policy
 
-Verqod 1.0 is new. It has had no independent audit, and no app in public use updates itself with it yet. Test it with your own app and keep offering a manual download.
+Verqod 1.0 is new. It has had no independent audit, and the first app in public use, Keynod 0.6.0, has shipped with it only since 30 December 2026. Test it with your own app and keep offering a manual download.
 
 ## Report a vulnerability
 

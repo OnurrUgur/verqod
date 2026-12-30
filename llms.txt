@@ -1,6 +1,6 @@
 # Verqod
 
-> Verqod is an open-source (MIT) Swift package for secure, rootless, user-approved in-app updates of macOS apps distributed outside the Mac App Store. It has no third-party dependencies. Its API is stable since 1.0. It is new: no app in public use updates itself with it yet, automatic installation has not been tried on a real Intel Mac, and it has had no independent audit.
+> Verqod is an open-source (MIT) Swift package for secure, rootless, user-approved in-app updates of macOS apps distributed outside the Mac App Store. It has no third-party dependencies. Its API is stable since 1.0. It is new: one app in public use, Keynod, ships with it since 30 December 2026 and has not needed an update yet, automatic installation has not been tried on a real Intel Mac, and it has had no independent audit.
 
 Requires macOS 14+ and Swift 5.9+. Verqod is a library, not an MCP server and not a hosted service. Sparkle is the established choice that many apps already rely on.
 
