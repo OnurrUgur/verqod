@@ -150,7 +150,8 @@ enum AARFixtureReader {
                   limits.maximumEntries > 0, (1...ArchiveLimits.ceiling).contains(limits.maximumFileBytes),
                   (1...ArchiveLimits.ceiling).contains(limits.maximumTotalBytes) else { throw FixtureArchiveError.invalidFormat }
             // No decompression stage: only raw Apple Archive, already authenticated and exact-size checked.
-            let entries = try checked.file.withDecoder { try decode($0, root: root, limits: limits) }
+            // The hash of exactly the bytes that were decoded, not of what was once written.
+            let entries = try checked.file.withDecoder(sha256: checked.release.manifest.sha256) { try decode($0, root: root, limits: limits) }
             return ValidatedArchive(root: root, entries: entries, source: checked.file)
         }
         catch let error as FixtureArchiveError { throw error }
@@ -283,7 +284,7 @@ struct FixtureStage {
     /// LaunchServices is less likely to discover it. No recursive deletion;
     /// preserve evidence on a conflict or uncertainty.
     func retireRetainedBundle(expectedDevice:UInt64,expectedInode:UInt64)throws->URL {
-        guard root.lastPathComponent.hasPrefix(".native-updater-stage-"),
+        guard root.lastPathComponent.hasPrefix(UpdateLeftovers.prefix),
               app.pathExtension=="app",try verifiedAppURL()==app else{throw FixtureArchiveError.unsafePath}
         let fd=open(root.path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
         guard fd>=0 else{throw FixtureArchiveError.unsafePath}
@@ -330,12 +331,12 @@ struct FixtureStage {
     }
     /// Only after rootless target preflight. This stage is in the same parent
     /// filesystem, not an authorization to change the installed bundle.
-    static func createSameVolume(from archive:ValidatedArchive,installed:URL) throws -> FixtureStage {
+    static func createSameVolume(from archive:ValidatedArchive,installed:URL,product:String) throws -> FixtureStage {
         guard InstallPreflight.inspect(installed) == .eligibleForFurtherVerification else { throw FixtureArchiveError.unsafePath }
         var current=stat()
         guard lstat(installed.path,&current)==0,current.st_mode & S_IFMT==S_IFDIR else { throw FixtureArchiveError.unsafePath }
         let stage=try createInParent(from:archive,parent:installed.deletingLastPathComponent().standardizedFileURL,
-                                     namePrefix:".native-updater-stage-",failAfterEntries:nil,onFixtureCreated:nil)
+                                     namePrefix:UpdateLeftovers.stagePrefix(product:product),failAfterEntries:nil,onFixtureCreated:nil)
         guard stage.device==current.st_dev else { throw FixtureArchiveError.unsafePath }
         return stage
     }

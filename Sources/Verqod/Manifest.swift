@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Policy prototype only. No transport or installer is present.
+/// Why the engine refused something.
 public enum UpdateError: Error, Equatable {
     case invalidConfiguration, unsupportedBuild, invalidSignature, invalidManifest, checkpointUnavailable
     case wrongProductOrChannel, invalidValidity, replayedManifest
@@ -106,7 +106,7 @@ public struct SignedEnvelope: Codable, Sendable {
 }
 
 /// A host must persist this after successful validation and fail closed on unexpected state loss.
-/// This package deliberately does not implement storage or key rotation.
+/// `VerqodUpdater` and the helper do that for you, in the Keychain. This type is for a verifier of your own.
 public struct ManifestCheckpoint: Equatable, Sendable {
     public let sequence: UInt64
     public let payloadSHA256: String
@@ -175,10 +175,10 @@ public struct UpdatePolicy: Sendable {
 
     public init(product: String, channel: String, officialBuild: Bool, publicKey: Data,
                 installedVersion: String, installedBuild: UInt64, runningOS: String,
-                releaseBase: String, assetPrefix: String, assetExtension: String = "dmg", maximumArchiveSize: UInt64 = 64 * 1024 * 1024,
+                releaseBase: String, assetPrefix: String, assetExtension: String = "aar", maximumArchiveSize: UInt64 = 64 * 1024 * 1024,
                 minimumSequence: UInt64, checkpoint: CheckpointState) throws {
         guard officialBuild else { self = .disabled; return }
-        // All values are supplied by the host, not the release response. The spike accepts one stable DMG naming convention.
+        // All values are supplied by the host, not the release response. Exactly one file name is accepted for each version.
         let safeToken: (String) -> Bool = { value in
             !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 46 || $0 == 95

@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 /// Advisory restart state only. An unsigned on-disk journal never grants
-/// authorization, proves an install succeeded, or allows marker removal.
+/// authorization and never proves that an install succeeded.
 public enum VerqodRecoveryStatus: Equatable,Sendable {
     case absent,unfinished,committed,restoredPrior,unavailable
     public static func inspect(installedApplication:URL,transaction:UUID)->Self {
@@ -36,7 +36,7 @@ enum RecoveryDecision: Equatable {
     case restorePriorReadiness, rollbackRequired, manualRecovery, committed, rolledBack, commitRequired
 }
 
-private enum RecoveryPhase: String, Codable {
+enum RecoveryPhase: String, Codable {
     case prepared, swapping, swapped, rollbackIntent, committed, rolledBack
 }
 private struct InstallRecoveryRecord: Codable {
@@ -132,6 +132,9 @@ final class RecoveryOperation {
             case .prepared,.swapping,.swapped,.rollbackIntent:return .unfinished
             }
         }
+    }
+    func record() throws -> InstallRecord {
+        try exclusively { let r = try read(dir); return InstallRecord(phase: r.phase, prior: r.prior, candidate: r.candidate) }
     }
     func beginSwap(installed: RecoveryBundleIdentity, retained: RecoveryBundleIdentity) throws {
         try advance { r in

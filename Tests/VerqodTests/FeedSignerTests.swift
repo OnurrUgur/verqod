@@ -27,7 +27,9 @@ final class FeedSignerTests: XCTestCase {
     }
     private func app(_ version: String = "1.0.0", _ build: UInt64 = 2, minimumEpoch: UInt64 = 1) -> FeedSigner.SealedApp {
         .init(product: product, version: version, minimumOS: "14.0.0", releaseBase: "https://archives.example/", assetPrefix: "Demo-", build: build,
-              minimumEpoch: minimumEpoch, minimumSequence: 1, rootPublicKey: Data(base64Encoded: rootPublic)!)
+              minimumEpoch: minimumEpoch, minimumSequence: 1, rootPublicKey: Data(base64Encoded: rootPublic)!,
+              terms: try! .init(["RootPublicKey": rootPublic, "ReleaseBase": "https://archives.example/", "AssetPrefix": "Demo-",
+                                 "MinimumEpoch": minimumEpoch, "MinimumSequence": UInt64(1), "MinimumLaunchableBuild": UInt64(0)]))
     }
     @discardableResult
     private func sign(_ text: String = "one", _ app: FeedSigner.SealedApp? = nil, key: URL? = nil, days: Int = 30, now: Date? = nil) throws -> FeedSigner.Signed {
@@ -78,6 +80,48 @@ final class FeedSignerTests: XCTestCase {
         try sign(now: after(80))
         guard case .available = try check(installed: "0.9.0", 1, now: after(89)) else { return XCTFail("Not offered") }
         XCTAssertThrowsError(try sign(now: after(91)))
+    }
+
+    func testRenewalNeedsNoArchiveAndKeepsEveryLimit() throws {
+        XCTAssertThrowsError(try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: start))
+        try authorize()
+        XCTAssertThrowsError(try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: start))
+        try sign()
+        let first = try JSONDecoder().decode(SignedEnvelope.self, from: Data(contentsOf: feed.appendingPathComponent("manifest.json"))).payload
+        XCTAssertEqual(try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: after(25)).sequence, 2)
+        guard case .available(let release) = try check(installed: "0.9.0", 1, now: after(50)) else { return XCTFail("Not offered") }
+        let old = try JSONDecoder().decode(ReleaseManifest.self, from: first)
+        XCTAssertEqual([release.manifest.version, release.manifest.sha256, release.manifest.assetURL, release.manifest.minimumOS], [old.version, old.sha256, old.assetURL, old.minimumOS])
+        XCTAssertEqual(release.manifest.build, old.build); XCTAssertEqual(release.manifest.assetSize, old.assetSize)
+        // Not longer than the authorization, not without one, and not with another key.
+        XCTAssertEqual(try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: after(80)).sequence, 3)
+        XCTAssertThrowsError(try check(installed: "0.9.0", 1, now: after(90)))
+        XCTAssertThrowsError(try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: after(91)))
+        XCTAssertThrowsError(try FeedSigner.renew(releaseKey: rootKey, days: 30, feed: feed, now: after(81))) { XCTAssertEqual($0 as? FeedError, .wrongOnlineKey) }
+        XCTAssertThrowsError(try FeedSigner.renew(releaseKey: releaseKey, days: 31, feed: feed, now: after(81)))
+    }
+
+    func testStatusWarnsBeforeSomethingEnds() throws {
+        func status(_ day: Double, warn: Int = 10, root: String? = nil) throws -> FeedStatus {
+            try FeedStatus.folder(feed, rootPublicKey: root ?? rootPublic, warnDays: warn, now: after(day))
+        }
+        XCTAssertThrowsError(try status(0))
+        try authorize(); try sign()
+        var current = try status(0)
+        XCTAssertEqual(current.problems, []); XCTAssertEqual(current.version, "1.0.0"); XCTAssertEqual(current.manifestsLeft, 999)
+        XCTAssertEqual(try status(19).problems, [])
+        XCTAssertEqual(try status(21).problems.count, 1); XCTAssertEqual(try status(21, warn: 5).problems, [])
+        XCTAssertTrue(try XCTUnwrap(status(31).problems.first).contains("ended"))
+        _ = try FeedSigner.renew(releaseKey: releaseKey, days: 30, feed: feed, now: after(60))
+        XCTAssertEqual(try status(60).problems, [])
+        XCTAssertEqual(try status(82).problems.count, 2, "both end on day 90")
+        // Few manifests left, and files that the key did not sign.
+        try authorize(count: 5, now: after(61)); try sign(now: after(61))
+        current = try status(61)
+        XCTAssertEqual(current.manifestsLeft, 4); XCTAssertEqual(current.problems.count, 1)
+        XCTAssertThrowsError(try status(61, root: releasePublic))
+        try Data("{}".utf8).write(to: feed.appendingPathComponent("manifest.json"))
+        XCTAssertThrowsError(try status(61))
     }
 
     func testAPublishedVersionNeverChangesOrGoesBack() throws {

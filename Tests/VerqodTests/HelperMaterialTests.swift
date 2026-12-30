@@ -12,6 +12,15 @@ final class HelperMaterialTests:XCTestCase {
         XCTAssertThrowsError(try HelperMaterial.read(directory:dir,maximumAssetBytes:31))
         XCTAssertThrowsError(try HelperMaterial.write(authorization:grant,manifest:manifest,asset:asset,maximumAssetBytes:31))
     }
+    func testAnUnusedDownloadIsRemovedOnlyWhenItIsExactlyOurs() throws {
+        let dir=try HelperMaterial.write(authorization:grant,manifest:manifest,asset:asset,maximumAssetBytes:40)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        XCTAssertThrowsError(try HelperMaterial.removeUnused(directory:dir,authorization:grant,manifest:manifest,assetBytes:asset.count,assetSHA256:sha256Hex(grant)))
+        XCTAssertThrowsError(try HelperMaterial.removeUnused(directory:dir,authorization:grant,manifest:grant,assetBytes:asset.count,assetSHA256:sha256Hex(asset)))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:dir.path).count,3)
+        try HelperMaterial.removeUnused(directory:dir,authorization:grant,manifest:manifest,assetBytes:asset.count,assetSHA256:sha256Hex(asset))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:dir.path))
+    }
     func testLaterChangesInTheFolderDoNotReachAnAssetThatWasRead() throws {
         let large=Data((0..<3_000_000).map{UInt8(truncatingIfNeeded:$0)})
         let dir=try HelperMaterial.write(authorization:grant,manifest:manifest,asset:large,maximumAssetBytes:large.count)

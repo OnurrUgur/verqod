@@ -1,4 +1,4 @@
-# Integrate Verqod into a macOS Swift app (preview)
+# Integrate Verqod into a macOS Swift app
 
 Verqod is a native Swift package for explicit, rootless macOS application updates. It is not a hosted update service, an MCP server, an application installer you can deploy unchanged, or a replacement for Apple signing and notarization.
 
@@ -18,7 +18,7 @@ With your own Swift package, pin an exact version:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "0.2.0")
+    .package(url: "https://github.com/OnurrUgur/verqod.git", exact: "1.0.0")
 ],
 targets: [
     .executableTarget(
@@ -36,10 +36,10 @@ In Xcode, use **File → Add Package Dependencies**, enter `https://github.com/O
 2. Package and sign the distinct nested helper under the same Developer ID but its own verified identifier/provisioning profile and dedicated Data Protection Keychain group. Seal its final executable CDHash in the signed outer host. Keep application secrets and signing private keys separate.
 3. Use a `VerqodHostClient` to check and prepare an offer independently of UI. A user must explicitly choose **Install & Restart**. Retain the manual signed install path for unauthorized, unsupported, non-writable or recovery-needed layouts.
 4. Adopt an `UpdateAdmissionGate` across your own work queues, IPC and sensitive operations. Stop admitting new work only when the user chooses installation; finish active requests, persist valid app state, and complete authenticated handoff before normal exit. Do not claim success from an alert or downloaded bytes.
-5. At candidate startup, prove real application health, not merely process existence, before reporting readiness; use the protected transaction/recovery state. Never silently reset a missing checkpoint or retry an ambiguous installation. Preserve protected recovery evidence; a future signed thin recovery artifact must match the actual installed build and verified current metadata, unlike an ordinary manual universal DMG.
-6. Test a freshly built/signed dummy app from a clean checkout, including denial, profile mismatch, unsupported architecture, crash recovery, healthy restart and safe rollback. The first automatic path is for a supported native thin architecture; the Keynod integration plans arm64 first and retains its manual universal DMG.
+5. At candidate startup, prove real application health, not merely process existence, before reporting readiness; use the protected transaction/recovery state. Never silently reset a missing checkpoint or retry an ambiguous installation. Preserve protected recovery evidence. Manual recovery accepts only an installed app that is exactly the release in the current feed.
+6. Test a freshly built/signed dummy app from a clean checkout, including denial, profile mismatch, unsupported architecture, crash recovery, healthy restart and safe rollback. Test on each kind of processor your app is built for, and keep a manual download.
 
-The library is a preview. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
+Verqod is new, and no app in public use updates itself with it yet. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
 
 ## Seal the configuration
 
@@ -90,7 +90,20 @@ case .mustQuit: exit(0)                    // the app is being replaced right no
 }
 ```
 
-Later, from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. When you use the ready-made parts, `verqod doctor` fails if they could not load your configuration; `--own-loader` is only for apps with their own helper program. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
+`launch()` also clears up an update that was interrupted. If `repair` is set afterwards, tell the user in one sentence: either the previous version was kept, or the update was finished. `.confirming` can therefore also follow a launch by hand.
+
+The simplest user interface is the ready-made window. Add the `VerqodUI` product, then:
+
+```swift
+import VerqodUI
+
+let updates = VerqodUpdateWindow(updater: updater!) { await store.saveAndReadBack() }
+updates.checkForUpdates()                 // from "Check for Updates…"
+updates.checkDaily()                      // optional
+updates.showRecovery { startApp() }       // for .recovery
+```
+
+To draw your own: from a menu item, call `check()`, show the offer and, when the user agrees, `install(_:save:)`. Ask `updater.gate.admit()` before work that a restart must not interrupt, and `finish` it afterwards. Bind your view to `phase` and `problem`. When you use the ready-made parts, `verqod doctor` fails if they could not load your configuration; `--own-loader` is only for apps with their own helper program. The first update on each Mac needs `performProtectionOperation(.provision)` once, after a click by the user; macOS then asks for approval.
 
 ## Raise security floors safely
 

@@ -134,7 +134,7 @@ enum NativeTransport {
         c.timeoutIntervalForRequest = 15
         // Bound total duration but permit larger signed assets on modest
         // connections (~128 KiB/s), without weakening the request idle limit.
-        c.timeoutIntervalForResource = max(60,min(7200,30+Double(maximumBytes)/(128*1024)))
+        c.timeoutIntervalForResource = max(60,min(18_000,30+Double(maximumBytes)/(128*1024)))
         c.tlsMinimumSupportedProtocolVersion = .TLSv12
         if let protocolClasses { c.protocolClasses = protocolClasses } // test injection only
         return c

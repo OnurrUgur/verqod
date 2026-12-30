@@ -14,7 +14,7 @@ final class LifecycleTests: XCTestCase {
                                       runningOS: "14.0.0", releaseBase: "https://github.com/example/product/releases/download/", assetPrefix: "Example-", minimumSequence: 1, checkpoint: .firstUse)
         let m = ReleaseManifest(product: "test.example.app", channel: "stable", version: "0.6.0", build: 6, sequence: 10,
                                 issuedAt: 1_799_999_900, expiresAt: 1_800_000_900, minimumOS: "14.0.0",
-                                assetURL: "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.dmg",
+                                assetURL: "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.aar",
                                 assetSize: UInt64(archive.count), sha256: SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined())
         let payload = try m.canonicalBytes()
         let e = SignedEnvelope(keyID: policy.keyID, payload: payload, signature: try key.signature(for: ReleaseManifest.signingBytes(payload)))

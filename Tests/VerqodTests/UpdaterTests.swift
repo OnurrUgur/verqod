@@ -23,7 +23,7 @@ final class UpdaterTests: XCTestCase {
         func checkpointStatus() async throws -> VerqodCheckpointStatus { status }
         func perform(_ operation: VerqodCheckpointOperation) async throws { note(operation.rawValue); status = .ready }
         func manualReason() -> String? { manual }
-        func prepare(_ offer: VerqodUpdateOffer) async throws -> PreparedUpdate {
+        func prepare(_ offer: VerqodUpdateOffer, progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedUpdate {
             note("prepare")
             if prepareFails { throw UpdateError.archiveMismatch }
             return PreparedUpdate(start: { gate, ticket, _ in
@@ -38,6 +38,13 @@ final class UpdaterTests: XCTestCase {
         func reportLaunch() async throws { note("healthy"); if reportFails { throw UpdateError.invalidTransition }; onReport?() }
         func refuseLaunch() async { note("refuse") }
         @MainActor func quit() { note("quit") }
+        var application: URL?, runningCodeID: String? = "running", duringCodeCheck: (@Sendable () -> Void)?
+        func runningCodeDigest() -> String? { duringCodeCheck?(); return runningCodeID.map(InterruptedUpdate.digest) }
+        func resolveInterruption(_ marker: VerqodUpdateMarker, alreadyHealthy: Bool) -> InterruptedUpdate.Outcome {
+            guard let application else { return .unresolved }
+            return InterruptedUpdate(marker: marker, application: application) { self.runningCodeID }.resolve(alreadyHealthy: alreadyHealthy)
+        }
+        func removeLeftovers(_ marker: VerqodUpdateMarker) -> Task<Void, Never>? { nil }
     }
 
     private var folder: URL!, marker: VerqodUpdateMarker!, engine: Engine!, updater: VerqodUpdater!
@@ -106,6 +113,31 @@ final class UpdaterTests: XCTestCase {
         try await assertInstall(.workDidNotFinish) { self.engine.note("save"); return self.marker.status() == .clear && self.updater.gate.admit() == nil }
         XCTAssertEqual(engine.steps, ["prepare", "save", "start", "release", "quit", "abort", "discard"])
         assertReady()
+    }
+
+    func testNothingStartsWhenTheRunningAppCantBeVerifiedOrTheUserCancelledMeanwhile() async throws {
+        XCTAssertEqual(updater.launch(arguments: ["app"]), .normal)
+        engine.runningCodeID = nil
+        try await assertInstall(.failed); assertReady()
+        engine.runningCodeID = "running"
+        let updater = updater!
+        engine.duringCodeCheck = { DispatchQueue.main.sync { MainActor.assumeIsolated { updater.cancel() } } }
+        try await assertInstall(.cancelled); assertReady()
+        XCTAssertFalse(engine.steps.contains("start"), "\(engine.steps)")
+    }
+
+    func testACancelledTaskStillWaitsForTheHelpersAnswer() async throws {
+        let transaction = UUID(), marker = marker!, engine = engine!
+        XCTAssertTrue(try marker.begin(transaction: transaction))
+        let helper = try marker.claimHelper(transaction: transaction)
+        let updater = make()
+        XCTAssertEqual(updater.launch(arguments: ["app", "--verqod-ready-socket", "/tmp/x"]), .confirming)
+        engine.onReport = { DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { withExtendedLifetime(helper) { _ = try? marker.finish(transaction: transaction) } } }
+        let confirmation = Task { @MainActor in await updater.confirmLaunch(healthy: true) }
+        confirmation.cancel()
+        let confirmed = await confirmation.value
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(marker.status(), .clear)
     }
 
     func testEachRefusalBeforeTheHandoffLeavesTheAppUsable() async throws {

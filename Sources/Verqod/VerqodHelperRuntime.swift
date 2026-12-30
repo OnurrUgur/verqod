@@ -23,13 +23,17 @@ public enum VerqodHelperRuntime {
     /// a fallback when normal update state is missing. Dedicated signed helper
     /// identity is required; root authorization is independently verified.
     static func provisionInitialCheckpoint(configuration:VerqodConfiguration,anchorDirectory:URL,
-                                                  authorization:Data)throws {
+                                                  authorization:Data,manifest:Data)throws {
         let anchor=try coordinator(configuration:configuration,directory:anchorDirectory)
         guard anchor.status() == .unprovisioned else{throw UpdateError.checkpointUnavailable}
         let now=Int64(Date().timeIntervalSince1970)
         // Authenticate and persist protected first-use state before creating
         // Anchor/lock; interruption after CAS remains explicitly resumable.
-        try anchor.provisionProtectedFirst(authorization:authorization,now:now)
+        if FileManager.default.fileExists(atPath:anchorDirectory.path) {
+            try anchor.provisionAfterMigration(authorization:authorization,manifest:manifest,now:now)
+        }else{
+            try anchor.provisionProtectedFirst(authorization:authorization,now:now)
+        }
     }
     public static func checkpointStatus(configuration:VerqodConfiguration,anchorDirectory:URL)->VerqodCheckpointStatus {
         (try? coordinator(configuration:configuration,directory:anchorDirectory).status()) ?? .unavailable
@@ -159,7 +163,7 @@ public enum VerqodHelperRuntime {
                         }
                     }
                     switch operation {
-                    case .provision:try provisionInitialCheckpoint(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization)
+                    case .provision:try provisionInitialCheckpoint(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization,manifest:raw.manifest)
                     case .resumeProvisioning:try resumeInitialCheckpoint(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization)
                     case .repairEvidence:try repairCheckpointEvidence(configuration:configuration,anchorDirectory:anchorDirectory,authorization:raw.authorization,manifest:raw.manifest)
                     case .confirmManualRecovery,.confirmMalformedMarkerRecovery:throw UpdateError.invalidTransition
@@ -215,7 +219,7 @@ public enum VerqodHelperRuntime {
             guard proof.application.path==installed.path else{throw UpdateError.invalidSignature}
             var prepared:StagedUpdateCandidate?,preparedInstall:RootlessInstallTransaction?
             _=try PeerResponse(transaction:transaction,releaseDigest:preview.authenticatedPayloadDigest)
-                .authenticate(fd:fd,secret:capability,peer:proof,readyTimeoutMilliseconds:300_000,beforeReady:{ host in
+                .authenticate(fd:fd,secret:capability,peer:proof,readyTimeoutMilliseconds:UpdateTiming.preparationMilliseconds(preview.manifest.assetSize),beforeReady:{ host in
                     try proof.requireLiveConnection(fd)
                     let candidate=try HelperReleasePreparation.stage(anchor:anchor,authorization:raw.authorization,
                         manifestEnvelope:raw.manifest,asset:raw.asset,installed:installed,current:configuration.hostPolicy,
@@ -252,7 +256,8 @@ public enum VerqodHelperRuntime {
             // that branch even if the helper has not received a socket.
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:transaction,readinessSocket:listener.path)
             do {
-                let readyFD=try listener.accept(timeoutMilliseconds:150_000)
+                let watch=launched.exitWatch()
+                let readyFD=try listener.accept(timeoutMilliseconds:UpdateTiming.restartMilliseconds,whileWaiting:watch.check)
                 defer{close(readyFD)}
                 let receipt=try CandidateReadinessChallenge(transaction:transaction,releaseDigest:staged.authenticatedReleaseDigest)
                     .authenticate(fd:readyFD,launched:launched,staged:staged)
@@ -281,7 +286,8 @@ public enum VerqodHelperRuntime {
             let listener=try LocalUpdateSocket.Listener()
             let launched=try await LaunchServicesCandidate.launch(staged:staged,transaction:install.transaction,
                 readinessSocket:listener.path,role:.prior)
-            let fd=try listener.accept(timeoutMilliseconds:150_000)
+            let watch=launched.exitWatch()
+            let fd=try listener.accept(timeoutMilliseconds:UpdateTiming.restartMilliseconds,whileWaiting:watch.check)
             defer{close(fd)}
             let receipt=try CandidateReadinessChallenge(transaction:install.transaction,releaseDigest:staged.authenticatedReleaseDigest)
                 .authenticate(fd:fd,launched:launched,staged:staged,role:.prior)
@@ -323,7 +329,7 @@ public enum VerqodCandidateStartup {
             try CandidateReadinessChallenge.respondAfterApplicationReady(fd:fd)
             // Keep the exact authenticated peer live during commit. A
             // timeout/close is not a result or authorization to modify data.
-            let deadline=DispatchTime.now().uptimeNanoseconds+150_000_000_000
+            let deadline=DispatchTime.now().uptimeNanoseconds+600_000_000_000
             while DispatchTime.now().uptimeNanoseconds<deadline {
                 var p=pollfd(fd:fd,events:Int16(POLLIN|POLLHUP),revents:0)
                 let status=poll(&p,1,100)

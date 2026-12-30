@@ -41,6 +41,14 @@ struct SocketPeerProof {
         }
         return Self(pid:expectedPID,token:token,requirement:requirement,codeID:codeID,expectedExecutable:expectedExecutable)
     }
+    /// macOS may start either half of a universal app. Both were verified, and
+    /// the proof is then bound to the one that really runs.
+    static func verify(fd:Int32,expectedPID:pid_t,requirement:String,bundle:VerifiedApplicationBundle,expectedExecutable:URL)throws->Self {
+        for codeID in bundle.sliceCodeIDs.values.sorted() {
+            if let proof=try? verify(fd:fd,expectedPID:expectedPID,requirement:requirement,codeID:codeID,expectedExecutable:expectedExecutable){return proof}
+        }
+        throw UpdateError.invalidSignature
+    }
     /// Candidate failure reporting accepts only an actual hardened, same-team
     /// helper process. Its old code hash need not be equal to the replacement
     /// helper's pin; the kernel audit token binds the observed dynamic hash.
@@ -288,7 +296,7 @@ final class PeerChallenge {
         guard !used else { lock.unlock(); throw UpdateError.invalidTransition }
         used = true
         lock.unlock()
-        guard secret.count == 32,(2000...300_000).contains(readyTimeoutMilliseconds),(2000...10_000).contains(wireTimeoutMilliseconds) else { throw UpdateError.invalidConfiguration }
+        guard secret.count == 32,(2000...UpdateTiming.longestMilliseconds).contains(readyTimeoutMilliseconds),(2000...10_000).contains(wireTimeoutMilliseconds) else { throw UpdateError.invalidConfiguration }
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(wireTimeoutMilliseconds)*1_000_000
         try peer.stillMatches(fd)
         try PeerWireIO.configure(fd)
@@ -412,7 +420,7 @@ final class PeerResponse {
         guard !used else{lock.unlock();throw UpdateError.invalidTransition}
         used=true
         lock.unlock()
-        guard secret.count==32,(2000...300_000).contains(readyTimeoutMilliseconds),(2000...10_000).contains(wireTimeoutMilliseconds) else{throw UpdateError.invalidConfiguration}
+        guard secret.count==32,(2000...UpdateTiming.longestMilliseconds).contains(readyTimeoutMilliseconds),(2000...10_000).contains(wireTimeoutMilliseconds) else{throw UpdateError.invalidConfiguration}
         let deadline=DispatchTime.now().uptimeNanoseconds+UInt64(wireTimeoutMilliseconds)*1_000_000
         try peer.stillMatches(fd)
         try PeerWireIO.configure(fd)
@@ -491,7 +499,7 @@ final class CandidateReadinessChallenge {
         let identity=try OfficialIdentity(teamID:bundle.teamID,bundleID:bundle.bundleID)
         let pid=try launched.livePID(transaction:transaction,staged:staged,role:role)
         let peer=try SocketPeerProof.verify(fd:fd,expectedPID:pid,requirement:identity.requirement,
-                                           codeID:bundle.codeID,expectedExecutable:staged.installedExecutable(role:role))
+                                           bundle:bundle,expectedExecutable:staged.installedExecutable(role:role))
         try exchange(fd:fd,peer:peer)
         return AuthenticatedCandidateReady(peer:peer,transaction:transaction,releaseDigest:releaseDigest,candidate:bundle)
     }
@@ -541,7 +549,7 @@ final class CandidateReadinessChallenge {
         // The signed helper verifies both bundles and may invoke four bounded
         // platform policy tools before sending its challenge. Never assume the
         // helper can finish those checks within the wire exchange timeout.
-        let deadline=DispatchTime.now().uptimeNanoseconds+150_000_000_000
+        let deadline=DispatchTime.now().uptimeNanoseconds+600_000_000_000
         try PeerWireIO.configure(fd)
         let challenge=try PeerWireIO.receiveAll(fd,count:80,deadline:deadline)
         try PeerWireIO.sendAll(fd,challenge,deadline:deadline)

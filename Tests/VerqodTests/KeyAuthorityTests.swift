@@ -25,7 +25,7 @@ final class KeyAuthorityTests: XCTestCase {
     private func manifest(_ key: Curve25519.Signing.PrivateKey, sequence: UInt64, expires: Int64? = nil, issued: Int64? = nil) throws -> Data {
         let m = ReleaseManifest(product: "test.example.app", channel: "stable", version: "0.6.0", build: 6,
             sequence: sequence, issuedAt: issued ?? now-30, expiresAt: expires ?? now+1800, minimumOS: "14.0.0",
-            assetURL: "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.dmg",
+            assetURL: "https://github.com/example/product/releases/download/v0.6.0/Example-0.6.0.aar",
             assetSize: 10, sha256: String(repeating: "a", count: 64))
         let bytes = try m.canonicalBytes()
         return try SignedEnvelope(keyID: sha256Hex(key.publicKey.rawRepresentation), payload: bytes,
@@ -83,8 +83,69 @@ final class KeyAuthorityTests: XCTestCase {
         XCTAssertEqual(backend.data,committed)
         XCTAssertThrowsError(try c.check(authorization:fresh,manifest:manifest(old,sequence:15),now:later))
         backend.data=nil
-        XCTAssertEqual(c.status(),.unavailable)
+        XCTAssertEqual(c.status(),.unprovisioned,"copied from another Mac")
         XCTAssertThrowsError(try c.provisionProtectedFirst(authorization:fresh,now:now))
+    }
+
+    /// Migration Assistant copies the folder but not the Keychain item.
+    func testSetupOnANewMacNeverGoesBelowTheCopiedEvidence() throws {
+        try withRotatingStore {dir,_ in
+            let first=FixtureAnchorBackend(),grant=try authorization(old)
+            let original=ProtectedAnchorCoordinator(directory:dir,authority:try authority(),backend:first,policy:policy)
+            try original.provision(authorization:grant,now:now)
+            _=try original.check(authorization:grant,manifest:manifest(old,sequence:20),now:now)
+            let evidence=try Data(contentsOf:dir.appendingPathComponent("checkpoint.json"))
+
+            let backend=FixtureAnchorBackend()
+            let c=ProtectedAnchorCoordinator(directory:dir,authority:try authority(),backend:backend,policy:policy)
+            XCTAssertEqual(c.status(),.unprovisioned)
+            // Older feeds, another root, another epoch 1, expired or future evidence.
+            for (a,m) in [(grant,try manifest(old,sequence:19)),(grant,try manifest(old,sequence:20,issued:now-31)),
+                          (try authorization(old,signingRoot:new),try manifest(old,sequence:21)),(try authorization(new),try manifest(new,sequence:30)),
+                          (try authorization(new,epoch:2,lower:50,upper:120),try manifest(new,sequence:60)),(grant,try manifest(new,sequence:21)),
+                          (grant,Data([0]))] {
+                XCTAssertThrowsError(try c.provisionAfterMigration(authorization:a,manifest:m,now:now))
+            }
+            XCTAssertThrowsError(try c.provisionAfterMigration(authorization:grant,manifest:manifest(old,sequence:21),now:now+7200))
+            XCTAssertThrowsError(try c.provisionAfterMigration(authorization:grant,manifest:manifest(old,sequence:21),now:now-86400))
+            XCTAssertNil(backend.data)
+            XCTAssertEqual(try Data(contentsOf:dir.appendingPathComponent("checkpoint.json")),evidence)
+
+            // Stopped right after the protected write: explicit repair, never a second setup.
+            backend.commitThenFail=true
+            XCTAssertThrowsError(try c.provisionAfterMigration(authorization:grant,manifest:manifest(old,sequence:22),now:now))
+            XCTAssertEqual(c.status(),.repairRequired)
+            XCTAssertThrowsError(try c.provisionAfterMigration(authorization:grant,manifest:manifest(old,sequence:22),now:now))
+            _=try c.repairEvidence(authorization:grant,manifest:manifest(old,sequence:22),now:now)
+            XCTAssertEqual(c.status(),.ready)
+            XCTAssertThrowsError(try c.check(authorization:grant,manifest:manifest(old,sequence:21),now:now))
+
+            // Evidence that nobody signed gives an ordinary first setup, as an empty folder does.
+            for damaged in [Data("{}".utf8),nil] as [Data?] {
+                try? FileManager.default.removeItem(at:dir.appendingPathComponent("checkpoint.json"))
+                if let damaged {
+                    try damaged.write(to:dir.appendingPathComponent("checkpoint.json"))
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:dir.appendingPathComponent("checkpoint.json").path)
+                }
+                let next=ProtectedAnchorCoordinator(directory:dir,authority:try authority(),backend:FixtureAnchorBackend(),policy:policy)
+                XCTAssertThrowsError(try next.provisionAfterMigration(authorization:grant,manifest:manifest(new,sequence:20),now:now))
+                try next.provisionAfterMigration(authorization:grant,manifest:manifest(old,sequence:20),now:now)
+                XCTAssertEqual(next.status(),.ready)
+                try? FileManager.default.removeItem(at:dir.appendingPathComponent("checkpoint.json"))
+            }
+
+            // The same or a newer release, also under a newer authorization.
+            for (a,m) in [(grant,try manifest(old,sequence:20)),(grant,try manifest(old,sequence:25)),
+                          (try authorization(new,epoch:2,lower:100,upper:199),try manifest(new,sequence:100))] {
+                try evidence.write(to:dir.appendingPathComponent("checkpoint.json"))
+                try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:dir.appendingPathComponent("checkpoint.json").path)
+                let empty=FixtureAnchorBackend()
+                let next=ProtectedAnchorCoordinator(directory:dir,authority:try authority(),backend:empty,policy:policy)
+                try next.provisionAfterMigration(authorization:a,manifest:m,now:now)
+                XCTAssertEqual(next.status(),.ready)
+                _=try next.check(authorization:a,manifest:m,now:now)
+            }
+        }
     }
 
     func testManualRecoveryRequiresExactCurrentManifestAndPreservesProtectedState() throws {
@@ -343,12 +404,16 @@ final class KeyAuthorityTests: XCTestCase {
         XCTAssertEqual(coordinator.status(),.unprovisioned)
         XCTAssertFalse(FileManager.default.fileExists(atPath:directory.path))
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-        XCTAssertEqual(coordinator.status(),.unavailable)
+        XCTAssertEqual(coordinator.status(),.unprovisioned,"nothing in it that could be protected")
         try coordinator.provision(authorization:authorization(old),now:now)
         XCTAssertEqual(coordinator.status(),.ready)
         let protected=backend.data
         backend.data=nil
-        XCTAssertEqual(coordinator.status(),.unavailable)
+        XCTAssertEqual(coordinator.status(),.unprovisioned,"signed evidence from another Mac")
+        let file=directory.appendingPathComponent("checkpoint.json"),evidence=try Data(contentsOf:file)
+        try Data("{}".utf8).write(to:file);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+        XCTAssertEqual(coordinator.status(),.unprovisioned,"evidence that nobody signed says nothing")
+        try evidence.write(to:file);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
         backend.data=protected
         try FileManager.default.removeItem(at:directory.appendingPathComponent("checkpoint.json"))
         XCTAssertEqual(coordinator.status(),.repairRequired)

@@ -18,7 +18,7 @@ struct NestedHelperIdentity {
     /// Verify the real running signed host and its sealed nested helper pin.
     /// Never accept a helper path, signing requirement or hash from a feed.
     static func fromRunningHost(policy:ApplicationBundlePolicy,helperName:String,helperExecutable:String,helperIdentifier:String)throws->Self {
-        let app=Bundle.main.bundleURL.standardizedFileURL
+        let app=Bundle.runningApplicationURL
         let host=try NotarizedApplicationVerifier.verify(at:app,policy:policy)
         let official=try OfficialIdentity(teamID:policy.teamID,bundleID:policy.bundleID)
         let exact="(\(official.requirement)) and cdhash H\"\(host.bundle.codeID)\""
@@ -219,7 +219,8 @@ final class OneShotHelperSession {
                   lstat(materialDirectory.path,&st)==0,st.st_mode&S_IFMT==S_IFDIR,st.st_uid==geteuid(),st.st_mode&0o777==0o700
                 else{throw UpdateError.invalidConfiguration}
             return try launch(helper:helper,transaction:transaction,releaseDigest:release.authenticatedPayloadDigest,
-                              extraArguments:[transaction.uuidString,materialDirectory.path],gate:gate,drain:drain,readyTimeoutMilliseconds:300_000)
+                              extraArguments:[transaction.uuidString,materialDirectory.path],gate:gate,drain:drain,
+                              readyTimeoutMilliseconds:UpdateTiming.preparationMilliseconds(release.manifest.assetSize),assetBytes:release.manifest.assetSize)
         }catch{_=gate.cancel(drain);throw error}
     }
 
@@ -282,7 +283,7 @@ final class OneShotHelperSession {
     }
 
     private static func launch(helper:NestedHelperIdentity,transaction:UUID,releaseDigest:Data,extraArguments:[String],
-                               gate:UpdateAdmissionGate,drain:UpdateAdmissionGate.Drain,readyTimeoutMilliseconds:Int=2000)throws->OneShotHelperSession {
+                               gate:UpdateAdmissionGate,drain:UpdateAdmissionGate.Drain,readyTimeoutMilliseconds:Int=2000,assetBytes:UInt64=0)throws->OneShotHelperSession {
         let listener=try LocalUpdateSocket.Listener()
         let challenge=try PeerChallenge(transaction:transaction,releaseDigest:releaseDigest)
         var capability=Data(count:32)
@@ -307,6 +308,8 @@ final class OneShotHelperSession {
         var env=[strdup("PATH=/usr/bin:/bin"),strdup("LC_ALL=C"),nil]
         defer{for p in argv{free(p)};for p in env{free(p)}}
         guard argv.dropLast().allSatisfy({$0 != nil}),env.dropLast().allSatisfy({$0 != nil}) else{throw UpdateError.invalidTransition}
+        // The same half as this process: the hash checked below belongs to it.
+        guard var processor=Processor.running?.cpuType,posix_spawnattr_setbinpref_np(&attr,1,&processor,nil)==0 else{throw UpdateError.invalidTransition}
         var pid:pid_t=0
         guard posix_spawn(&pid,helper.executable.path,&actions,&attr,&argv,&env)==0,pid>0 else{throw UpdateError.invalidTransition}
         let session=OneShotHelperSession(pid:pid,transaction:transaction,gate:gate,drain:drain)
@@ -323,7 +326,7 @@ final class OneShotHelperSession {
         guard capability.withUnsafeBytes({Darwin.write(fds[1],$0.baseAddress,32)})==32 else{throw UpdateError.invalidTransition}
         close(fds[1]);wr=false
         guard kill(pid,SIGCONT)==0 else{throw UpdateError.invalidTransition}
-        let fd=try listener.accept(timeoutMilliseconds:20_000,whileWaiting:{
+        let fd=try listener.accept(timeoutMilliseconds:20_000+UpdateTiming.extraMilliseconds(assetBytes),whileWaiting:{
             var status:Int32=0
             var result:pid_t
             repeat {result=waitpid(pid,&status,WNOHANG)} while result<0 && errno==EINTR

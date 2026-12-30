@@ -1,8 +1,12 @@
 # Changelog
 
-This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may break the API.
+This project uses [Semantic Versioning](https://semver.org/). From 1.0 on, only a new first number may break your code.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-30
+
+The API is stable from here on. Not tried yet: an automatic installation on a real Intel Mac, and an app in public use. See [what has been tested](README.md#what-has-been-tested).
 
 - Universal apps (Apple silicon and Intel in one app) can be sealed, packed and installed. The helper must be built for the same processors as the app, and both halves of each must pass every check.
 - `Contents/MacOS` may hold more than one program, when each is signed by the same team with the hardened runtime.
@@ -10,7 +14,15 @@ This project uses [Semantic Versioning](https://semver.org/). Before 1.0, minor 
 - Apps may be as large as 2 GiB with 20,000 items, up from 64 MiB and 1,024. The download, the helper and the tools read archives from disk in pieces instead of keeping them in memory.
 - `VerqodHostClient.prepare` can report download progress.
 - File names may use other languages and characters such as `@`, `+` and brackets. Refused are `/ : \ %`, invisible characters, and two names that a Mac disk treats as the same.
-- Installed apps with Verqod 0.2 or older refuse such releases. See the [upgrade guide](docs/UPGRADING.md).
+- `VerqodUpdater` clears up an interrupted update at the next launch. The user is asked only when a new version could not prove that it works, or when something can't be verified. `repair` says what happened.
+- `VerqodUpdater` deletes the previous app and other leftovers of finished updates.
+- Update protection can be set up again on a new Mac after Migration Assistant. While the copied files are intact, it refuses a feed older than the one the old Mac had seen.
+- `verqod renew` signs the newest release again without its archive, and `verqod status` warns before the feed ends. `Examples/feed-watch.yml` runs that check every day on GitHub.
+- New library `VerqodUI` with `VerqodUpdateWindow`: a finished window for searching, first-time setup, progress, cancelling, problems and recovery, in English and Turkish. An optional daily check opens it only for a new version.
+- `VerqodUpdater.downloadProgress` reports the finished part of a download.
+- When a new version crashes at its first start, the helper notices at once and brings the previous version back.
+- `VerqodHostClient.start` is `async` and has no default transaction, and `VerqodPreparedUpdate.discard()` deletes a download that is not used. `UpdateAdmissionGate.drain` waits 30 seconds when asked for more, and `UpdatePolicy` expects `aar` archives by default.
+- Installed apps with Verqod 0.2 or older refuse universal apps, frameworks, more programs, larger apps and the new file names. See the [upgrade guide](docs/UPGRADING.md).
 
 ## [0.2.0] - 2026-12-29
 
@@ -47,7 +59,8 @@ First public developer preview. Not for production updates.
 - A new release may raise its security floors (epoch, sequence, launchable build) but never lower them.
 - Offline verifier example.
 
-[Unreleased]: https://github.com/OnurrUgur/verqod/compare/0.2.0...HEAD
+[Unreleased]: https://github.com/OnurrUgur/verqod/compare/1.0.0...HEAD
+[1.0.0]: https://github.com/OnurrUgur/verqod/compare/0.2.0...1.0.0
 [0.2.0]: https://github.com/OnurrUgur/verqod/compare/0.1.2...0.2.0
 [0.1.2]: https://github.com/OnurrUgur/verqod/compare/0.1.1...0.1.2
 [0.1.1]: https://github.com/OnurrUgur/verqod/releases/tag/0.1.1

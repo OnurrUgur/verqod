@@ -66,7 +66,7 @@ public enum NotarizedApplicationVerifier {
                 while let data=try pipe.fileHandleForReading.read(upToCount:4096),!data.isEmpty {capture.append(data)}
             } catch {capture.failed()}
         }
-        guard completed.wait(timeout:.now()+30) == .success else {
+        guard completed.wait(timeout:.now()+60) == .success else {
             if p.isRunning {p.terminate()}
             if completed.wait(timeout:.now()+2) != .success,p.isRunning { kill(p.processIdentifier,SIGKILL) }
             try? pipe.fileHandleForReading.close()

@@ -87,15 +87,17 @@ public enum VerqodCheckResult:Sendable {
 }
 public enum VerqodInstallPreflight:Sendable {
     case automaticEligible
+    /// The reason is for logs. Its words can change in any version.
     case manual(URL,reason:String)
 }
 public struct VerqodPreparedUpdate:Sendable {
     fileprivate let offer:VerqodUpdateOffer
     fileprivate let materialDirectory:URL
     /// Deletes the unused download after checking that it is still our own folder.
-    func discard() {
-        guard let material=try? HelperMaterial.read(directory:materialDirectory,maximumAssetBytes:Int(clamping:offer.release.manifest.assetSize)) else{return}
-        try? material.removeAfterTerminalOutcome()
+    /// Call it when the update is not started after all, or after `start` failed.
+    public func discard() {
+        try? HelperMaterial.removeUnused(directory:materialDirectory,authorization:offer.authorization,manifest:offer.manifest,
+            assetBytes:Int(clamping:offer.release.manifest.assetSize),assetSHA256:offer.release.manifest.sha256)
     }
 }
 public final class VerqodHostHandoff: @unchecked Sendable {
@@ -197,7 +199,7 @@ public struct VerqodHostClient:Sendable {
     }
     public func preflight()->VerqodInstallPreflight {
         guard configuration.officialBuild else{return .manual(configuration.manualReleaseURL,reason:"update engine is not enabled for this build")}
-        switch InstallPreflight.inspect(Bundle.main.bundleURL) {
+        switch InstallPreflight.inspect(Bundle.runningApplicationURL) {
         case .eligibleForFurtherVerification:return .automaticEligible
         case .manual(let reason):return .manual(configuration.manualReleaseURL,reason:String(describing:reason))
         }
@@ -221,8 +223,15 @@ public struct VerqodHostClient:Sendable {
     }
     /// Actual user consent, durable host saves, and bounded sealed drain are
     /// app responsibilities. Only the verified child+mutual HMAC gate grants
-    /// the final handoff. No production signing or profile bootstrap here.
-    public func start(_ prepared:VerqodPreparedUpdate,gate:UpdateAdmissionGate,drain:UpdateAdmissionGate.Drain,transaction:UUID=UUID())throws->VerqodHostHandoff {
+    /// the final handoff. It returns when the helper has checked the new version,
+    /// which can take minutes.
+    ///
+    /// `transaction` must be the one you gave to `VerqodUpdateMarker.begin`; the
+    /// ready-made helper refuses any other. `VerqodUpdater` does all of this for you.
+    public func start(_ prepared:VerqodPreparedUpdate,gate:UpdateAdmissionGate,drain:UpdateAdmissionGate.Drain,transaction:UUID)async throws->VerqodHostHandoff {
+        try await Task.detached{try startAndWait(prepared,gate:gate,drain:drain,transaction:transaction)}.value
+    }
+    private func startAndWait(_ prepared:VerqodPreparedUpdate,gate:UpdateAdmissionGate,drain:UpdateAdmissionGate.Drain,transaction:UUID)throws->VerqodHostHandoff {
         do {
             let offer=try current(prepared.offer)
             let child=try OneShotHelperSession.start(policy:configuration.hostPolicy,helperName:configuration.helperName,

@@ -23,7 +23,7 @@ final class PersistentCheckpointTests: XCTestCase {
     private func envelope(_ seq: UInt64, version: String = "0.6.0", build: UInt64 = 6) throws -> Data {
         let m = ReleaseManifest(product: "test.example.app", channel: "stable", version: version, build: build,
             sequence: seq, issuedAt: now-60, expiresAt: now+3600, minimumOS: "14.0.0",
-            assetURL: "https://github.com/example/product/releases/download/v\(version)/Example-\(version).dmg",
+            assetURL: "https://github.com/example/product/releases/download/v\(version)/Example-\(version).aar",
             assetSize: 10, sha256: String(repeating: "a", count: 64))
         let payload = try m.canonicalBytes()
         return try SignedEnvelope(keyID: sha256Hex(key.publicKey.rawRepresentation), payload: payload,

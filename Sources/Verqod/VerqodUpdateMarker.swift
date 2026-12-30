@@ -9,8 +9,9 @@ import Foundation
 /// its bundle is being replaced, two copies starting an update at once, and a
 /// launch after an update that never finished. It authorizes nothing. The
 /// signed helper still authenticates the app, the release and the app's exit on
-/// its own. Only the app's verified abort or the helper's finished transaction
-/// may remove the file; anything unclear keeps it.
+/// its own. The file goes after the app's verified abort, after the helper's
+/// finished transaction, or at a later launch once the app verified itself and
+/// saw that nothing is left to decide. Anything unclear keeps it.
 public struct VerqodUpdateMarker: Sendable {
     public enum Status: Equatable, Sendable { case clear, pending(UUID), unavailable }
     public struct Failure: Error, CustomStringConvertible {
@@ -51,6 +52,8 @@ public struct VerqodUpdateMarker: Sendable {
     private static let marker = "verqod-update.pending"
     private static let lockFile = "verqod-update.lock"
     private static let helperLock = "verqod-helper.active"
+    private static let firstTry = "verqod-update.tried"
+    private static let target = "verqod-update.target"
 
     public final class Lease: @unchecked Sendable {
         private let fd: Int32
@@ -155,13 +158,17 @@ public struct VerqodUpdateMarker: Sendable {
 
     /// Serialize against a process holding a shared launch permit. Never replace
     /// a pending marker (including malformed or tampered markers).
-    public func begin(transaction: UUID) throws -> Bool {
+    public func begin(transaction: UUID) throws -> Bool { try begin(transaction: transaction, application: nil) }
+    /// `application` is the copy that will be replaced, `codeDigest` its code.
+    func begin(transaction: UUID, application: URL?, codeDigest: String = "") throws -> Bool {
         let dir = openDirectory()
         guard dir >= 0 else { throw Failure() }
         defer { close(dir) }
-        let lease = try lock(dir, how: LOCK_EX)
+        // Another copy may be deleting its leftovers, which can take a moment.
+        let lease = try lock(dir, how: LOCK_EX, waitMilliseconds: 5_000)
         defer { withExtendedLifetime(lease) {} }
         guard readStatus(dir) == .clear else { return false }
+        if let application { try noteTarget(application, codeDigest: codeDigest, transaction: transaction, in: dir) }
         let fd = openat(dir, Self.marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -256,23 +263,24 @@ public struct VerqodUpdateMarker: Sendable {
         return status == .clear && helper == .inactive ? .normal:.recovery
     }
     /// A folder restored or copied with loose permissions is made private
-    /// again. Only this user's own real folder, and not one that others could
-    /// have written to.
+    /// again, if it is this user's own real folder. Files of other users in it
+    /// are still refused one by one.
     func repairPermissions() {
         let fd=directory.path.withCString{Darwin.open($0,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)}
         guard fd>=0 else{return}
         defer{close(fd)}
         var info=stat()
         guard fstat(fd,&info)==0,info.st_mode&S_IFMT==S_IFDIR,info.st_uid==geteuid(),
-              info.st_mode&0o077 != 0,info.st_mode&0o022==0 else{return}
+              info.st_mode&0o077 != 0 else{return}
         _=fchmod(fd,0o700)
     }
 
     /// A recovery claim retains the same exclusive activity lease used by
     /// update helpers. It binds the precise observed marker inode/contents and
     /// private directory. The claim grants NO release or recovery authority.
-    /// Only after independent signed helper verification + user authorization
-    /// may the host invoke finishRecovery.
+    /// An app calls `finishRecovery` itself only after the helper verified the
+    /// installation and the user approved. `VerqodUpdater.launch` also uses it
+    /// when the verified app finds nothing left to decide.
     public final class RecoveryClaim: @unchecked Sendable {
         fileprivate let lease:Lease
         fileprivate let directoryDevice:UInt64,directoryInode:UInt64
@@ -307,7 +315,84 @@ public struct VerqodUpdateMarker: Sendable {
         defer{withExtendedLifetime(markerLease){}}
         guard case .pending(let current)=observeMarker(dir),claim.matches(current) else{return false}
         guard unlinkat(dir,Self.marker,0)==0,fsync(dir)==0 else{throw Failure()}
+        _=unlinkat(dir,Self.firstTry,0)
         return true
+    }
+    /// True once for each update: before an unconfirmed version gets its try.
+    func recordFirstTry(_ claim:RecoveryClaim)->Bool {
+        let dir=openDirectory()
+        guard dir>=0 else{return false}
+        defer{close(dir)}
+        let text=Data(claim.transaction.uuidString.utf8)
+        let old=openat(dir,Self.firstTry,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+        if old>=0 {
+            defer{close(old)}
+            var buffer=[UInt8](repeating:0,count:37)
+            let count=buffer.withUnsafeMutableBytes{Darwin.read(old,$0.baseAddress!,$0.count)}
+            // Only a complete note about another update may be replaced.
+            guard regularFile(old),count==36,let id=UUID(uuidString:String(decoding:buffer.prefix(36),as:UTF8.self)),id != claim.transaction,
+                  unlinkat(dir,Self.firstTry,0)==0 else{return false}
+        }else if errno != ENOENT{return false}
+        let new=openat(dir,Self.firstTry,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0o600)
+        guard new>=0 else{return false}
+        defer{close(new)}
+        return text.withUnsafeBytes{Darwin.write(new,$0.baseAddress!,$0.count)}==text.count && fsync(new)==0 && fsync(dir)==0
+    }
+    /// Keeps helpers away while no update is under way. Fails if one is.
+    func claimIdle()throws->Lease {
+        let dir=openDirectory()
+        guard dir>=0 else{throw Failure()}
+        defer{close(dir)}
+        // Shared, so that opening the app stays possible. `begin` needs it alone.
+        let lease=try lock(dir,how:LOCK_SH)
+        guard readStatus(dir) == .clear else{throw Failure()}
+        return lease
+    }
+    /// Notes which copy of the app is about to be updated, because another copy
+    /// must not judge this one's update. The caller holds the lock.
+    private func noteTarget(_ application:URL,codeDigest:String,transaction:UUID,in dir:Int32)throws {
+        guard unlinkat(dir,Self.target,0)==0 || errno==ENOENT else{throw Failure()}
+        let fd=openat(dir,Self.target,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0o600)
+        guard fd>=0 else{throw Failure()}
+        defer{close(fd)}
+        let text=Data((transaction.uuidString+"\n"+codeDigest+"\n"+application.path).utf8)
+        guard text.withUnsafeBytes({Darwin.write(fd,$0.baseAddress!,$0.count)})==text.count,fsync(fd)==0 else{throw Failure()}
+    }
+    private struct Note { let transaction: UUID, path: String, codeDigest: String }
+    private func readNote()->Note? {
+        let dir=openDirectory()
+        guard dir>=0 else{return nil}
+        defer{close(dir)}
+        let fd=openat(dir,Self.target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+        guard fd>=0 else{return nil}
+        defer{close(fd)}
+        var buffer=[UInt8](repeating:0,count:4096)
+        let count=buffer.withUnsafeMutableBytes{Darwin.read(fd,$0.baseAddress!,$0.count)}
+        guard regularFile(fd),count>0,count<buffer.count else{return nil}
+        // Transaction, code digest, then the path, which may hold any character.
+        let parts=buffer[..<count].split(separator:0x0A,maxSplits:2,omittingEmptySubsequences:false).map{String(decoding:$0,as:UTF8.self)}
+        guard parts.count==3,let id=UUID(uuidString:parts[0]),parts[1].isEmpty || isHexDigest(parts[1]),!parts[2].isEmpty else{return nil}
+        return Note(transaction:id,path:parts[2],codeDigest:parts[1])
+    }
+    /// The digest of the version that started this update, if it was noted.
+    func startedBy(_ transaction:UUID)->String? {
+        guard let note=readNote(),note.transaction==transaction,!note.codeDigest.isEmpty else{return nil}
+        return note.codeDigest
+    }
+    /// The path of the other copy that an unfinished update belongs to, or nil
+    /// when it is this copy's, when that copy is gone, or when nothing says so.
+    func otherCopy(than application:URL,transaction:UUID?)->String? {
+        guard let note=readNote(),transaction==nil || note.transaction==transaction else{return nil}
+        let path=note.path
+        guard path != application.path else{return nil}
+        var noted=stat(),own=stat()
+        if stat(path,&noted)==0 {
+            // The same bundle under another spelling of its path is not another copy.
+            return stat(application.path,&own)==0 && noted.st_dev==own.st_dev && noted.st_ino==own.st_ino ? nil:path
+        }
+        // Not there: deleted, unless its disk is only not connected right now.
+        let parts=path.split(separator:"/")
+        return parts.count>2 && parts[0]=="Volumes" && !FileManager.default.fileExists(atPath:"/Volumes/"+parts[1]) ? path:nil
     }
 
     /// Lets people use the app while an unfinished update stays unresolved. It
