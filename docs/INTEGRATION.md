@@ -39,7 +39,7 @@ In Xcode, use **File → Add Package Dependencies**, enter `https://github.com/O
 5. At candidate startup, prove real application health, not merely process existence, before reporting readiness; use the protected transaction/recovery state. Never silently reset a missing checkpoint or retry an ambiguous installation. Preserve protected recovery evidence. Manual recovery accepts only an installed app that is exactly the release in the current feed.
 6. Test a freshly built/signed dummy app from a clean checkout, including denial, profile mismatch, unsupported architecture, crash recovery, healthy restart and safe rollback. Test on each kind of processor your app is built for, and keep a manual download.
 
-Verqod is new, and no app in public use updates itself with it yet. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
+Verqod is new, and only one app in public use, Keynod, has it, since 30 December 2026. See [what has been tested](../README.md#what-has-been-tested) and the [security policy](../SECURITY.md) before building a real distribution.
 
 ## Seal the configuration
 
