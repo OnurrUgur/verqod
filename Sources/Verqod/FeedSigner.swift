@@ -172,6 +172,25 @@ package enum FeedSigner {
         return try sign(size: last.assetSize, sha256: last.sha256, app: app, releaseKey: releaseKey, days: days, feed: feed, now: now)
     }
 
+    /// What can be said about a release before its archive exists. `sign` decides.
+    package static func check(product: String, rootPublicKey: String, version: String, build: UInt64, releaseKey: URL, feed: URL, now: Date = Date()) throws {
+        let key = try SigningKeyFile.load(releaseKey)
+        guard let root = Data(base64Encoded: rootPublicKey), root.count == 32 else { throw FeedError.refused("The root public key is not the Base64 text that verqod keygen printed.") }
+        let authority = try RootKeyAuthority(product: product, rootPublicKey: root, minimumEpoch: 1, minimumSequence: 1), known = try grants(feed, authority: authority)
+        guard let envelope = known.last?.envelope else { throw FeedError.noAuthorization }
+        let terms: KeyAuthorization
+        do {
+            _ = try authority.verify(envelope: envelope, now: Int64(now.timeIntervalSince1970), previous: nil)
+            terms = try JSONDecoder().decode(KeyAuthorization.self, from: JSONDecoder().decode(SignedEnvelope.self, from: envelope).payload)
+        } catch UpdateError.invalidValidity { throw FeedError.refused("The authorization has expired. Run verqod authorize with the root key.") }
+        catch { throw FeedError.feedUnreadable(authorizationName) }
+        guard terms.onlinePublicKey == key.publicKey.rawRepresentation else { throw FeedError.wrongOnlineKey }
+        guard let last = try lastManifest(feed, known: known.map(\.verified)) else { return }
+        guard try StableVersion(last.version) < StableVersion(version), last.build < build else {
+            throw FeedError.refused("The feed already offers version \(last.version) (build \(last.build)). A release needs a higher version and a higher build.")
+        }
+    }
+
     static func sign(file: PrivateFile, app: SealedApp, releaseKey: URL, days: Int, feed: URL, now: Date) throws -> Signed {
         try sign(size: UInt64(file.size), sha256: file.sha256, app: app, releaseKey: releaseKey, days: days, feed: feed, now: now)
     }
@@ -266,7 +285,7 @@ package enum FeedSigner {
         return (try? StableVersion(full)) == nil ? nil : full
     }
 
-    private static func firstEntryName(_ file: PrivateFile) -> String? {
+    static func firstEntryName(_ file: PrivateFile) -> String? {
         try? file.withDecoder(complete: false) { decoder in
             guard let header = try decoder.readHeader(), case .string(_, let path)? = header.field(forKey: ArchiveHeader.FieldKey("PAT")) else { return nil }
             return path

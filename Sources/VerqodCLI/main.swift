@@ -19,10 +19,16 @@ verqod: tools for apps that update with Verqod
   verqod renew --release-key <file> --feed <folder> [--days 30]
   verqod status --feed <folder> --root-public-key <base64> [--warn 10]
   verqod status --plan verqod.json [--warn 10]
+  verqod release <App.app> --helper-profile <file> --notary-profile <name>
+                 --release-key <file> --feed <folder> [--plan verqod.json]
+                 [--output release] [--days 30] [--identity <certificate name>]
+                 [--entitlements <file>] [--keychain <file>] [--helper <program>]
+  verqod release <archive.aar> --release-key <file> --feed <folder>
+                 [--plan verqod.json] [--days 30]
 
-Nothing is uploaded. Every command accepts --json. Two commands use the network:
-seal, when codesign asks Apple for a timestamp, and status --plan, which
-downloads the two public feed files.
+Only release uploads anything. Every other command accepts --json. Two of them
+use the network: seal, when codesign asks Apple for a timestamp, and
+status --plan, which downloads the two public feed files.
 
 init       writes verqod.json, the choices you make once. It holds no secret.
 seal       puts the ready-made helper and the configuration into a copy of
@@ -44,6 +50,13 @@ renew      signs the newest manifest again with a later end. It does not need
 status     says how long the feed is still valid. It ends with exit code 1 when
            something ends within --warn days, so a daily job can warn you.
            --plan checks the published feed, --feed a folder.
+release    does seal, notarization, pack, the GitHub release and sign for one
+           version, and asks once before anything becomes public. It needs the
+           tag v<version> on GitHub, gh with your login, the feed folder inside
+           a Git repository that publishes it, and a notarytool profile made
+           with: xcrun notarytool store-credentials <name>
+           With an .aar file it starts after pack, which also continues a
+           release that stopped.
 
 A key file is not encrypted. Keep it in a password manager, on a removable disk
 or in your CI's secret store. pack, keygen and the feed's history never
@@ -96,6 +109,11 @@ func printJSON(_ value: some Encodable) {
     print(String(decoding: data, as: UTF8.self))
 }
 
+/// The helper that was built together with this tool.
+func stockHelper() -> URL {
+    option("--helper").map(file) ?? (Bundle.main.executableURL ?? file(CommandLine.arguments[0])).resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("VerqodHelper")
+}
+
 func show(_ report: DiagnosticReport) {
     if json { return printJSON(report) }
     let labels: [DiagnosticFinding.Status: String] = [.pass: "ok         ", .fail: "PROBLEM    ", .warning: "warning    ", .notChecked: "not checked"]
@@ -133,9 +151,7 @@ do {
         let plan = try SealingPlan.read(file(required("--plan"))), output = file(required("--output"))
         let signing = AppSealer.Signing(identity: required("--identity"), keychain: option("--keychain"),
                                         helperProfile: file(required("--helper-profile")), entitlements: option("--entitlements").map(file))
-        let ownFolder = (Bundle.main.executableURL ?? file(CommandLine.arguments[0])).resolvingSymlinksInPath().deletingLastPathComponent()
-        let helper = option("--helper").map(file) ?? ownFolder.appendingPathComponent("VerqodHelper")
-        let app = onlyArgument()
+        let helper = stockHelper(), app = onlyArgument()
         show(try AppSealer.seal(app: app, plan: plan, helper: helper, signing: signing, output: output.appendingPathComponent(app.lastPathComponent)))
     case "pack":
         let output = required("--output")
@@ -190,6 +206,26 @@ do {
             print("Signed \(command == "authorize" ? "an authorization" : signed.file): epoch \(signed.epoch), sequence \(signed.sequence), valid until \(signed.expires).")
             if command == "authorize" { print("It takes effect with the next verqod sign, which writes both feed files. Run that now.") }
         }
+    case "release":
+        guard !json else { stop("release asks a question, so it has no --json.") }
+        let plan = try SealingPlan.read(file(option("--plan") ?? "verqod.json"))
+        let options = ReleasePublisher.Options(plan: plan, releaseKey: file(required("--release-key")), feed: file(required("--feed")), days: days(30))
+        let tools = ReleaseTools.live(confirm: { question in
+            print(question, terminator: " [y/N] ")
+            guard isatty(STDIN_FILENO) == 1 else { print("\nThis needs an answer in a terminal."); return false }
+            return ["y", "yes"].contains(readLine()?.trimmingCharacters(in: .whitespaces).lowercased())
+        }, say: { print($0) })
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let publisher = try ReleasePublisher(options, tools: tools), archive: URL
+        if arguments.first?.hasSuffix(".aar") == true { archive = onlyArgument() } else {
+            let keychain = option("--keychain"), profile = file(required("--helper-profile")), notary = required("--notary-profile")
+            let identity = option("--identity"), entitlements = option("--entitlements").map(file), output = file(option("--output") ?? "release"), helper = stockHelper()
+            let app = onlyArgument()
+            let signing = AppSealer.Signing(identity: try identity ?? ReleasePublisher.identity(team: plan.teamID, keychain: keychain, tools: tools),
+                                            keychain: keychain, helperProfile: profile, entitlements: entitlements)
+            archive = try publisher.prepare(app: app, .init(helper: helper, signing: signing, notaryProfile: notary, output: output))
+        }
+        _ = try await publisher.publish(archive: archive)
     default: stop(usage)
     }
 } catch {
