@@ -4,6 +4,7 @@ import Verqod
 let usage = """
 verqod: tools for apps that update with Verqod
 
+  verqod setup <App.app> [--plan verqod.json] [--team <team id>]
   verqod init --team <team id> --app-id <bundle id> --root-public-key <base64>
               --metadata <https folder> --releases <https folder>
               --download-page <https page> [--output verqod.json]
@@ -19,17 +20,22 @@ verqod: tools for apps that update with Verqod
   verqod renew --release-key <file> --feed <folder> [--days 30]
   verqod status --feed <folder> --root-public-key <base64> [--warn 10]
   verqod status --plan verqod.json [--warn 10]
-  verqod release <App.app> --helper-profile <file> --notary-profile <name>
-                 --release-key <file> --feed <folder> [--plan verqod.json]
+  verqod release <App.app> [--helper-profile <file>] [--notary-profile <name>]
+                 [--release-key <file>] [--feed <folder>] [--plan verqod.json]
                  [--output release] [--days 30] [--identity <certificate name>]
                  [--entitlements <file>] [--keychain <file>] [--helper <program>]
-  verqod release <archive.aar> --release-key <file> --feed <folder>
+  verqod release <archive.aar> [--release-key <file>] [--feed <folder>]
                  [--plan verqod.json] [--days 30]
 
-Only release uploads anything. Every other command accepts --json. Two of them
+Only setup and release upload anything. Every other command accepts --json. Two of them
 use the network: seal, when codesign asks Apple for a timestamp, and
 status --plan, which downloads the two public feed files.
 
+setup      does everything an app needs once, with GitHub Releases and GitHub
+           Pages: both keys, verqod.json, a public repository for the update
+           information and the first authorization. Run it in your app's
+           repository. It asks before it makes anything, never replaces a key
+           or a plan, and continues where it stopped.
 init       writes verqod.json, the choices you make once. It holds no secret.
 seal       puts the ready-made helper and the configuration into a copy of
            your built app, signs both with your Developer ID certificate and
@@ -55,6 +61,7 @@ release    does seal, notarization, pack, the GitHub release and sign for one
            tag v<version> on GitHub, gh with your login, the feed folder inside
            a Git repository that publishes it, and a notarytool profile made
            with: xcrun notarytool store-credentials <name>
+           After setup it knows the files and names, so the app is enough.
            With an .aar file it starts after pack, which also continues a
            release that stopped.
 
@@ -112,6 +119,17 @@ func printJSON(_ value: some Encodable) {
 /// The helper that was built together with this tool.
 func stockHelper() -> URL {
     option("--helper").map(file) ?? (Bundle.main.executableURL ?? file(CommandLine.arguments[0])).resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("VerqodHelper")
+}
+
+/// Setup and release ask their questions here and nowhere else.
+func interactiveTools() -> ReleaseTools {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    return .live(confirm: { question in
+        print(question, terminator: " [y/N] ")
+        fflush(stdout)
+        guard isatty(STDIN_FILENO) == 1 else { print("\nThis needs an answer in a terminal."); return false }
+        return ["y", "yes"].contains(readLine()?.trimmingCharacters(in: .whitespaces).lowercased())
+    }, say: { print($0) })
 }
 
 func show(_ report: DiagnosticReport) {
@@ -206,19 +224,26 @@ do {
             print("Signed \(command == "authorize" ? "an authorization" : signed.file): epoch \(signed.epoch), sequence \(signed.sequence), valid until \(signed.expires).")
             if command == "authorize" { print("It takes effect with the next verqod sign, which writes both feed files. Run that now.") }
         }
+    case "setup":
+        guard !json else { stop("setup asks questions, so it has no --json.") }
+        guard isatty(STDIN_FILENO) == 1 else { stop("setup asks questions. Run it in a terminal.") }
+        let plan = file(option("--plan") ?? "verqod.json"), team = option("--team"), app = onlyArgument()
+        let setup = AppSetup(.init(app: app, plan: plan, team: team), tools: interactiveTools(), ask: { question, suggestion in
+            print("\n\(question)\n" + (suggestion.isEmpty ? "> " : "[\(suggestion)] "), terminator: "")
+            fflush(stdout)
+            guard let answer = readLine() else { stop("\nNo answer.") }
+            return answer.trimmingCharacters(in: .whitespaces).isEmpty ? suggestion : answer
+        })
+        exit(try setup.run() ? 0 : 1)
     case "release":
         guard !json else { stop("release asks a question, so it has no --json.") }
-        let plan = try SealingPlan.read(file(option("--plan") ?? "verqod.json"))
-        let options = ReleasePublisher.Options(plan: plan, releaseKey: file(required("--release-key")), feed: file(required("--feed")), days: days(30))
-        let tools = ReleaseTools.live(confirm: { question in
-            print(question, terminator: " [y/N] ")
-            guard isatty(STDIN_FILENO) == 1 else { print("\nThis needs an answer in a terminal."); return false }
-            return ["y", "yes"].contains(readLine()?.trimmingCharacters(in: .whitespaces).lowercased())
-        }, say: { print($0) })
-        setvbuf(stdout, nil, _IOLBF, 0)
+        let plan = try SealingPlan.read(file(option("--plan") ?? "verqod.json")), saved = try DeveloperSettings.read(for: plan)
+        func setting(_ name: String, _ value: String?) -> String { option(name) ?? value ?? { stop("release needs \(name), or run verqod setup once.\n\n\(usage)") }() }
+        let options = ReleasePublisher.Options(plan: plan, releaseKey: file(setting("--release-key", saved.releaseKey)), feed: file(setting("--feed", saved.feed)), days: days(30))
+        let tools = interactiveTools()
         let publisher = try ReleasePublisher(options, tools: tools), archive: URL
         if arguments.first?.hasSuffix(".aar") == true { archive = onlyArgument() } else {
-            let keychain = option("--keychain"), profile = file(required("--helper-profile")), notary = required("--notary-profile")
+            let keychain = option("--keychain"), profile = file(setting("--helper-profile", saved.helperProfile)), notary = setting("--notary-profile", saved.notaryProfile)
             let identity = option("--identity"), entitlements = option("--entitlements").map(file), output = file(option("--output") ?? "release"), helper = stockHelper()
             let app = onlyArgument()
             let signing = AppSealer.Signing(identity: try identity ?? ReleasePublisher.identity(team: plan.teamID, keychain: keychain, tools: tools),

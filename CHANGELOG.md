@@ -4,6 +4,7 @@ This project uses [Semantic Versioning](https://semver.org/). From 1.0 on, only 
 
 ## [Unreleased]
 
+- New command `verqod setup`: makes the keys, `verqod.json`, a GitHub Pages repository for the feed and the first authorization, checks Apple's profile, and remembers the files so that `verqod release` needs only the app.
 - New command `verqod release`: seals, notarizes and packs a built app, uploads a draft GitHub release, asks once, then publishes it and pushes the signed feed. A release that stopped can be continued with its archive.
 - The README makes the keys before `init` needs one, and its commands can be copied.
 
