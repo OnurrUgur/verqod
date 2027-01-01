@@ -101,6 +101,16 @@ Adding the package is only the first step. A working updater also needs a separa
 
 The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. For a universal app, add `--arch arm64 --arch x86_64`, which needs Xcode, and start the tool from the folder that `swift build -c release --arch arm64 --arch x86_64 --show-bin-path` prints.
 
+**With GitHub, one command does it.** Build your app, then run this in your app's repository:
+
+```sh
+path/to/verqod/.build/release/verqod setup build/MyApp.app
+```
+
+It asks where to keep the two keys, shows what it will make and waits for your yes. Then it makes the keys, `verqod.json`, a public repository for the update information with GitHub Pages, and the first authorization. It tells you which profile to make at Apple, and checks the file you download. You can stop at any time and run it again. Continue with [Check your app](#check-your-app) and [Release with one command](#release-with-one-command).
+
+The rest of this section does the same by hand, for other hosts.
+
 **1. Make two keys.** The root key stays offline, for example on a removable disk; the release key signs everyday releases. Choose two places outside every Git repository:
 
 ```sh
@@ -177,9 +187,10 @@ swift run -c release verqod status --plan verqod.json                        # e
 With GitHub Releases and a feed folder in a Git repository, such as one that GitHub Pages publishes, `verqod release` does all of the above for a new version. Tag the commit you built and push the tag, then run:
 
 ```sh
-swift run -c release verqod release build/MyApp.app --helper-profile Helper.provisionprofile \
-  --notary-profile my-notary-profile --release-key "$RELEASE_KEY" --feed ../myapp-updates/stable
+path/to/verqod/.build/release/verqod release build/MyApp.app
 ```
+
+Without `verqod setup`, add `--helper-profile`, `--notary-profile`, `--release-key` and `--feed` yourself.
 
 It seals and notarizes the app, packs it, uploads a **draft** release with the archive and a zip for new users, and tries the signature on a copy of the feed. Then it asks once. After your yes it publishes the release, signs the feed, pushes it and waits until your update address shows the new version. If it stops after packing, run it again with the `.aar` file it made. It needs the [GitHub CLI](https://cli.github.com) with your login, an authorization that is still valid, and a profile from `xcrun notarytool store-credentials`.
 
