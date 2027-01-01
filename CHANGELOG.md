@@ -4,6 +4,9 @@ This project uses [Semantic Versioning](https://semver.org/). From 1.0 on, only 
 
 ## [Unreleased]
 
+- New command `verqod release`: seals, notarizes and packs a built app, uploads a draft GitHub release, asks once, then publishes it and pushes the signed feed. A release that stopped can be continued with its archive.
+- The README makes the keys before `init` needs one, and its commands can be copied.
+
 ## [1.0.0] - 2026-12-30
 
 The API is stable from here on. Not tried yet: an automatic installation on a real Intel Mac, and an app in public use. See [what has been tested](README.md#what-has-been-tested).

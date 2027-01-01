@@ -99,15 +99,29 @@ Adding the package is only the first step. A working updater also needs a separa
 
 ### Set up your app
 
-The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. For a universal app, add `--arch arm64 --arch x86_64`, which needs Xcode, and start the tool from the folder that `swift build -c release --arch arm64 --arch x86_64 --show-bin-path` prints. Then write down your choices:
+The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. For a universal app, add `--arch arm64 --arch x86_64`, which needs Xcode, and start the tool from the folder that `swift build -c release --arch arm64 --arch x86_64 --show-bin-path` prints.
+
+**1. Make two keys.** The root key stays offline, for example on a removable disk; the release key signs everyday releases. Choose two places outside every Git repository:
 
 ```sh
+ROOT_KEY="/Volumes/Offline/myapp-root"
+RELEASE_KEY="$HOME/keys/myapp-release"
+swift run -c release verqod keygen --output "$ROOT_KEY"
+swift run -c release verqod keygen --output "$RELEASE_KEY"
+```
+
+Each command prints a public key. Only these public halves go into other commands. The key files themselves are not encrypted: store them where only you can read them, and never commit them.
+
+**2. Write down your choices.** Use the public key of the **root** key here. `init` writes `verqod.json`, which holds no secret:
+
+```sh
+ROOT_PUBLIC_KEY="paste the public key of the root key"
 swift run -c release verqod init --team ABCDE12345 --app-id com.example.MyApp \
-  --root-public-key <printed by keygen> --metadata https://updates.example.com/myapp/ \
+  --root-public-key "$ROOT_PUBLIC_KEY" --metadata https://updates.example.com/myapp/ \
   --releases https://github.com/me/myapp/releases/download/ --download-page https://example.com/myapp
 ```
 
-`verqod seal` puts the helper and the configuration into a copy of your built app and signs both with your Developer ID certificate:
+**3. Seal your built app.** `verqod seal` puts the helper and the configuration into a copy of it and signs both with your Developer ID certificate:
 
 ```sh
 swift run -c release verqod seal build/MyApp.app --plan verqod.json --identity "Developer ID Application" \
@@ -138,19 +152,13 @@ It prints the size, SHA-256 and address that the release manifest needs. Before 
 
 ### Sign the update feed
 
-Make two keys once. Keep the root key offline, for example on a removable disk; the release key signs everyday releases:
+Let the release key sign for up to 90 days, then sign each release for up to 30 days. Here you need the public key of the **release** key:
 
 ```sh
-swift run verqod keygen --output /Volumes/Offline/root
-swift run verqod keygen --output ~/keys/release
-```
-
-Let the release key sign for up to 90 days, then sign each release for up to 30 days:
-
-```sh
-swift run verqod authorize --product com.example.MyApp --root-key /Volumes/Offline/root \
-  --release-public-key <printed by keygen> --feed feed
-swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key ~/keys/release --feed feed
+RELEASE_PUBLIC_KEY="paste the public key of the release key"
+swift run -c release verqod authorize --product com.example.MyApp --root-key "$ROOT_KEY" \
+  --release-public-key "$RELEASE_PUBLIC_KEY" --feed feed
+swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key "$RELEASE_KEY" --feed feed
 ```
 
 `authorize` prepares the authorization; `sign` writes both feed files. Upload `authorization.json` and `manifest.json` together. Keep the `history` folder safe: it decides the next numbers and stops a release that installed apps would refuse. Key files are not encrypted, so store them where only you can read them.
@@ -158,11 +166,22 @@ swift run -c release verqod sign releases/MyApp-1.2.0.aar --release-key ~/keys/r
 Both signatures end, so that nobody can offer an old release forever. When the manifest has ended, installed apps find no updates until you renew it:
 
 ```sh
-swift run -c release verqod renew --release-key ~/keys/release --feed feed   # every few weeks, then upload both files
+swift run -c release verqod renew --release-key "$RELEASE_KEY" --feed feed   # every few weeks, then upload both files
 swift run -c release verqod status --plan verqod.json                        # exit code 1 when something ends within 10 days
 ```
 
 `status --plan` reads your published feed and needs no key. Copy [feed-watch.yml](Examples/feed-watch.yml) into your app's repository, and GitHub checks the feed every day and mails you when the job fails. `renew` can't go past the end of the authorization; for that, run `authorize` with the root key.
+
+### Release with one command
+
+With GitHub Releases and a feed folder in a Git repository, such as one that GitHub Pages publishes, `verqod release` does all of the above for a new version. Tag the commit you built and push the tag, then run:
+
+```sh
+swift run -c release verqod release build/MyApp.app --helper-profile Helper.provisionprofile \
+  --notary-profile my-notary-profile --release-key "$RELEASE_KEY" --feed ../myapp-updates/stable
+```
+
+It seals and notarizes the app, packs it, uploads a **draft** release with the archive and a zip for new users, and tries the signature on a copy of the feed. Then it asks once. After your yes it publishes the release, signs the feed, pushes it and waits until your update address shows the new version. If it stops after packing, run it again with the `.aar` file it made. It needs the [GitHub CLI](https://cli.github.com) with your login, an authorization that is still valid, and a profile from `xcrun notarytool store-credentials`.
 
 ### Use it with an AI coding agent
 
