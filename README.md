@@ -101,6 +101,8 @@ Adding the package is only the first step. A working updater also needs a separa
 
 The `verqod` tool in this repository does the setup. Build it once with `swift build -c release`; the ready-made helper is built with it. For a universal app, add `--arch arm64 --arch x86_64`, which needs Xcode, and start the tool from the folder that `swift build -c release --arch arm64 --arch x86_64 --show-bin-path` prints.
 
+> **Not in 1.0.0 yet.** `verqod setup` and `verqod release` are only on the `main` branch. Their tests pretend to be GitHub and Apple; no real release has been made with them. With 1.0.0, use the separate commands.
+
 **With GitHub, one command does it.** Build your app, then run this in your app's repository:
 
 ```sh
@@ -183,6 +185,8 @@ swift run -c release verqod status --plan verqod.json                        # e
 `status --plan` reads your published feed and needs no key. Copy [feed-watch.yml](Examples/feed-watch.yml) into your app's repository, and GitHub checks the feed every day and mails you when the job fails. `renew` can't go past the end of the authorization; for that, run `authorize` with the root key.
 
 ### Release with one command
+
+> **Not in 1.0.0 yet.** `verqod setup` and `verqod release` are only on the `main` branch. Their tests pretend to be GitHub and Apple; no real release has been made with them. With 1.0.0, use the separate commands.
 
 With GitHub Releases and a feed folder in a Git repository, such as one that GitHub Pages publishes, `verqod release` does all of the above for a new version. Tag the commit you built and push the tag, then run:
 
